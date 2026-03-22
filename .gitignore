@@ -1,0 +1,37 @@
+# Dependencies
+node_modules/
+
+# Secrets — copy from .env.example, never commit real keys
+.env
+.env.*
+!.env.example
+
+# Expo (root + app)
+.expo/
+dist/
+web-build/
+
+# Build / cache
+*.tsbuildinfo
+.metro-health-check*
+
+# Logs & debug
+npm-debug.*
+yarn-debug.*
+yarn-error.*
+*.log
+
+# OS
+.DS_Store
+Thumbs.db
+
+# 本地 RAG 知识库（体积大、不提交；clone 后在本地自行放入或从备份同步）
+agent_setting/knowledges/
+
+# Native / signing (Expo prebuild)
+*.jks
+*.p8
+*.p12
+*.key
+*.mobileprovision
+*.pem
