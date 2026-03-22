@@ -1,0 +1,256 @@
+import MaterialIcons from '@expo/vector-icons/MaterialIcons';
+import { Image } from 'expo-image';
+import React, { useMemo, useState } from 'react';
+import { Alert, Pressable, StyleSheet, TextInput, useWindowDimensions, View } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+
+import { AppHeader } from '@/components/app/app-header';
+import { ThemedText } from '@/components/themed-text';
+import { ThemedView } from '@/components/themed-view';
+import { getApiBaseUrl } from '@/constants/api';
+import { Colors, UI } from '@/constants/theme';
+import { registerAccount } from '@/lib/api/auth';
+import { cacheProfileFromServer, saveEmail, saveTargetRoleId, saveUsername } from '@/lib/auth/session';
+import { useColorScheme } from '@/hooks/use-color-scheme';
+import { useRouter } from 'expo-router';
+
+function isValidUsername(v: string) {
+  const s = v.trim();
+  return /^[a-zA-Z0-9_]{2,32}$/.test(s);
+}
+
+function isValidEmail(v: string) {
+  const s = v.trim();
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s);
+}
+
+export default function RegisterScreen() {
+  const router = useRouter();
+  const scheme = useColorScheme();
+  const palette = Colors[scheme ?? 'light'];
+  const { width, height } = useWindowDimensions();
+  const heroSize = Math.round(Math.min(width - 32, height * 0.25));
+
+  const [username, setUsername] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [password2, setPassword2] = useState('');
+  const [agree, setAgree] = useState(false);
+  const [showPwd, setShowPwd] = useState(false);
+  const [showPwd2, setShowPwd2] = useState(false);
+
+  const canRegister = useMemo(() => {
+    if (!agree) return false;
+    if (!isValidUsername(username)) return false;
+    if (!isValidEmail(email)) return false;
+    if (password.length < 6) return false;
+    if (password !== password2) return false;
+    return true;
+  }, [agree, username, email, password, password2]);
+
+  const inputBorder = palette.cardBorder;
+  const inputBg = palette.background;
+
+  return (
+    <ThemedView style={styles.container}>
+      <SafeAreaView style={styles.container} edges={['top']}>
+        <AppHeader title="注册" leading="none" />
+
+        <View style={styles.body}>
+          <View style={styles.form}>
+            <View style={[styles.heroImageWrap, { width: heroSize, height: heroSize, borderRadius: heroSize / 2 }]}>
+              <Image
+                source={require('@/logo/agent_wisdom.png')}
+                style={styles.heroImage}
+                contentFit="cover"
+                transition={120}
+              />
+            </View>
+
+            <TextInput
+              value={username}
+              onChangeText={setUsername}
+              placeholder="用户名（2–32 位字母数字下划线）"
+              placeholderTextColor={palette.icon}
+              autoCapitalize="none"
+              autoCorrect={false}
+              autoComplete="username"
+              style={[styles.input, { borderColor: inputBorder, backgroundColor: inputBg, color: palette.text }]}
+            />
+
+            <TextInput
+              value={email}
+              onChangeText={setEmail}
+              placeholder="邮箱"
+              placeholderTextColor={palette.icon}
+              keyboardType="email-address"
+              autoCapitalize="none"
+              autoCorrect={false}
+              autoComplete="email"
+              style={[styles.input, { borderColor: inputBorder, backgroundColor: inputBg, color: palette.text }]}
+            />
+
+            <View style={styles.passwordWrap}>
+              <TextInput
+                value={password}
+                onChangeText={setPassword}
+                placeholder="密码（至少 6 位）"
+                placeholderTextColor={palette.icon}
+                secureTextEntry={!showPwd}
+                autoComplete="new-password"
+                autoCapitalize="none"
+                style={[
+                  styles.input,
+                  styles.inputWithIcon,
+                  { borderColor: inputBorder, backgroundColor: inputBg, color: palette.text },
+                ]}
+              />
+              <Pressable onPress={() => setShowPwd((v) => !v)} hitSlop={10} style={styles.eyeBtn}>
+                <MaterialIcons name={showPwd ? 'visibility-off' : 'visibility'} size={20} color={palette.icon} />
+              </Pressable>
+            </View>
+
+            <View style={styles.passwordWrap}>
+              <TextInput
+                value={password2}
+                onChangeText={setPassword2}
+                placeholder="确认密码"
+                placeholderTextColor={palette.icon}
+                secureTextEntry={!showPwd2}
+                autoComplete="new-password"
+                autoCapitalize="none"
+                style={[
+                  styles.input,
+                  styles.inputWithIcon,
+                  { borderColor: inputBorder, backgroundColor: inputBg, color: palette.text },
+                ]}
+              />
+              <Pressable onPress={() => setShowPwd2((v) => !v)} hitSlop={10} style={styles.eyeBtn}>
+                <MaterialIcons name={showPwd2 ? 'visibility-off' : 'visibility'} size={20} color={palette.icon} />
+              </Pressable>
+            </View>
+
+            <Pressable
+              disabled={!canRegister}
+              onPress={async () => {
+                const base = getApiBaseUrl();
+                if (base) {
+                  try {
+                    const r = await registerAccount({
+                      username: username.trim(),
+                      email: email.trim(),
+                      password,
+                      targetRoleId: 'java_backend',
+                    });
+                    await cacheProfileFromServer({
+                      username: r.username,
+                      email: r.email,
+                      targetRoleId: r.targetRoleId,
+                      interviewPrefs: r.interviewPrefs,
+                      avatar: r.avatar,
+                      motto: r.motto,
+                      currentTheme: r.currentTheme,
+                    });
+                  } catch (e: any) {
+                    Alert.alert('注册失败', e?.message ?? '请检查网络或更换用户名/邮箱');
+                    return;
+                  }
+                } else {
+                  try {
+                    await saveUsername(username.trim());
+                    await saveEmail(email.trim());
+                    await saveTargetRoleId('java_backend');
+                  } catch {
+                    /* ignore */
+                  }
+                }
+                router.replace('/login');
+              }}
+              style={({ pressed }) => [
+                styles.primaryBtn,
+                {
+                  backgroundColor: palette.tint,
+                  opacity: !canRegister ? 0.45 : pressed ? 0.85 : 1,
+                },
+              ]}>
+              <ThemedText style={{ color: '#fff', fontWeight: '900' }}>注册</ThemedText>
+            </Pressable>
+
+            <Pressable onPress={() => setAgree((v) => !v)} style={styles.agreeRow}>
+              <View style={[styles.checkbox, { borderColor: inputBorder, backgroundColor: agree ? palette.tint : 'transparent' }]}>
+                {agree ? <MaterialIcons name="check" size={16} color="#fff" /> : null}
+              </View>
+              <ThemedText style={{ color: palette.icon }}>
+                我已阅读并同意
+                <ThemedText style={{ color: palette.tint, fontWeight: '800' }}>《用户协议》</ThemedText>
+                <ThemedText style={{ color: palette.icon }}> </ThemedText>
+                <ThemedText style={{ color: palette.tint, fontWeight: '800' }}>《隐私政策》</ThemedText>
+              </ThemedText>
+            </Pressable>
+
+            <Pressable
+              onPress={() => router.push('/login')}
+              style={({ pressed }) => [{ opacity: pressed ? 0.7 : 1 }, styles.bottomLink]}>
+              <ThemedText style={{ color: palette.icon }}>
+                已有账号？
+                <ThemedText style={{ color: palette.tint, fontWeight: '900' }}> 去登录</ThemedText>
+              </ThemedText>
+            </Pressable>
+          </View>
+        </View>
+      </SafeAreaView>
+    </ThemedView>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: { flex: 1, backgroundColor: '#FFFFFF' },
+  body: { flex: 1, paddingHorizontal: 16, paddingTop: 8 },
+  form: { gap: 12, paddingTop: 6 },
+  heroImageWrap: {
+    alignSelf: 'center',
+    overflow: 'hidden',
+    marginBottom: 12,
+    backgroundColor: '#F1F5F9',
+  },
+  heroImage: {
+    width: '100%',
+    height: '100%',
+  },
+  input: {
+    height: 48,
+    borderWidth: 1,
+    borderRadius: UI.radiusLg,
+    paddingHorizontal: 14,
+    fontSize: 16,
+  },
+  passwordWrap: { position: 'relative' },
+  inputWithIcon: { paddingRight: 44 },
+  eyeBtn: {
+    position: 'absolute',
+    right: 10,
+    top: 0,
+    height: 48,
+    width: 36,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  primaryBtn: {
+    height: 48,
+    borderRadius: UI.radiusLg,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 4,
+    ...UI.shadow,
+  },
+  agreeRow: { flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 4 },
+  checkbox: {
+    width: 18,
+    height: 18,
+    borderRadius: 4,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  bottomLink: { alignSelf: 'center', marginTop: 10, paddingVertical: 8 },
+});
