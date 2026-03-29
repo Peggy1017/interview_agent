@@ -1,5 +1,5 @@
 import React from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { Pressable, StyleSheet, View, type StyleProp, type TextStyle } from 'react-native';
 
 import { ThemedText } from '@/components/themed-text';
 import { IconSymbol } from '@/components/ui/icon-symbol';
@@ -12,6 +12,8 @@ export function AppHeader(props: {
   leading?: 'menu' | 'back' | 'none';
   onPressMenu?: () => void;
   right?: React.ReactNode;
+  /** 覆盖标题字号等（如首页与卡片大标题对调） */
+  titleStyle?: StyleProp<TextStyle>;
 }) {
   const leading = props.leading ?? 'back';
   const icon = useThemeColor({}, 'icon');
@@ -35,7 +37,7 @@ export function AppHeader(props: {
         </Pressable>
       )}
 
-      <ThemedText type="subtitle" style={styles.title} numberOfLines={1}>
+      <ThemedText type="subtitle" style={[styles.title, props.titleStyle]} numberOfLines={1}>
         {props.title}
       </ThemedText>
 

@@ -1,7 +1,12 @@
 import type { RoleId } from '@/lib/content/roles';
 import type { QuestionType } from '@/lib/content/question-bank';
 
-export type InterviewStage = 'intro' | 'question' | 'follow_up' | 'wrap_up';
+export type InterviewStage =
+  | 'intro'
+  | 'question'
+  | 'follow_up'
+  | 'closing_ask'
+  | 'closing_done';
 
 export type InterviewTurnMeta = {
   stage: InterviewStage;

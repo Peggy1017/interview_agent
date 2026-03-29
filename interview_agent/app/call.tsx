@@ -36,7 +36,7 @@ export default function CallScreen() {
               </ThemedText>
               <View style={{ flexDirection: 'row', gap: 10, flexWrap: 'wrap' }}>
                 <AppButton title="返回面试房间" onPress={() => router.back()} />
-                <AppButton title="查看报告（演示）" variant="secondary" onPress={() => router.push('/report')} />
+                <AppButton title="查看能力总评（演示）" variant="secondary" onPress={() => router.push('/growth')} />
               </View>
             </CardBody>
           </Card>

@@ -25,6 +25,8 @@ export default function RootLayout() {
         <Stack.Screen name="history" options={{ headerShown: false }} />
         <Stack.Screen name="growth" options={{ headerShown: false }} />
         <Stack.Screen name="learn" options={{ headerShown: false }} />
+        <Stack.Screen name="learn-practice" options={{ headerShown: false }} />
+        <Stack.Screen name="learn-practice-report" options={{ headerShown: false }} />
         <Stack.Screen name="profile" options={{ headerShown: false }} />
         <Stack.Screen name="settings" options={{ headerShown: false }} />
         <Stack.Screen name="login" options={{ headerShown: false }} />

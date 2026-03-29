@@ -49,12 +49,24 @@ function getModel() {
 }
 
 /**
- * @param {{ messages: { role: string, content: string }[], temperature?: number }} opts
+ * 面试多轮对话（含语音转写后的文字回复）。
+ * 默认 qwen-plus；可用 INTERVIEW_LLM_MODEL 覆盖；未设置时再回退到 LLM_MODEL。
+ */
+function getInterviewChatModel() {
+  const explicit = stripQuotes(process.env.INTERVIEW_LLM_MODEL || '');
+  if (explicit) return explicit;
+  const fallback = getModel();
+  if (fallback) return fallback;
+  return 'qwen-plus';
+}
+
+/**
+ * @param {{ messages: { role: string, content: string }[], temperature?: number, model?: string }} opts
  * @returns {Promise<{ text: string, raw: object }>}
  */
 async function chatCompletion(opts) {
   const apiKey = getApiKey();
-  const model = getModel();
+  const model = opts.model ?? getInterviewChatModel();
   if (!apiKey) {
     const err = new Error('未配置 API 密钥：请在 .env 中设置 api_key 或 LLM_API_KEY');
     err.code = 'NO_API_KEY';
@@ -62,7 +74,7 @@ async function chatCompletion(opts) {
   }
   if (!model) {
     const err = new Error(
-      '未配置 LLM_MODEL：请在 .env 中设置模型名或接入点 ID（如 qwen-plus）',
+      '未配置面试对话模型：请设置 INTERVIEW_LLM_MODEL 或 LLM_MODEL（如 qwen-plus）',
     );
     err.code = 'NO_MODEL';
     throw err;
@@ -104,11 +116,12 @@ async function chatCompletion(opts) {
 
 /**
  * 流式补全（OpenAI 兼容 SSE：choices[0].delta）
+ * @param {{ messages: unknown[], temperature?: number, model?: string }} opts
  * @yields {{ kind: 'text' | 'thinking', text: string }}
  */
 async function* chatCompletionStream(opts) {
   const apiKey = getApiKey();
-  const model = getModel();
+  const model = opts.model ?? getInterviewChatModel();
   if (!apiKey) {
     const err = new Error('未配置 API 密钥：请在 .env 中设置 api_key 或 LLM_API_KEY');
     err.code = 'NO_API_KEY';
@@ -116,7 +129,7 @@ async function* chatCompletionStream(opts) {
   }
   if (!model) {
     const err = new Error(
-      '未配置 LLM_MODEL：请在 .env 中设置模型名或接入点 ID（如 qwen-plus）',
+      '未配置面试对话模型：请设置 INTERVIEW_LLM_MODEL 或 LLM_MODEL（如 qwen-plus）',
     );
     err.code = 'NO_MODEL';
     throw err;
@@ -225,6 +238,7 @@ module.exports = {
   getApiKey,
   getBaseUrl,
   getModel,
+  getInterviewChatModel,
   chatCompletion,
   chatCompletionStream,
 };

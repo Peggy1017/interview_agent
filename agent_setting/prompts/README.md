@@ -8,4 +8,9 @@
 
 | 文件 | 用途 |
 |------|------|
-| `interview-coach.md` | 模拟面试主系统提示词 |
+| `interview-coach-java.md` | **Java 后端** 模拟面试（`roleId=java_backend`，默认 `aiId=interview-coach` 时选用） |
+| `interview-coach-web.md` | **Web 前端** 模拟面试（`roleId=web_frontend`） |
+| `interview-coach.md` | 说明入口，指向上述两份 |
+| `feedback-java.md` / `feedback-web.md` | 收尾打分（各岗位）；缺省时回退 `feedback.md` |
+
+知识库请放入 `knowledges/java_backend/` 与 `knowledges/web_frontend/`，RAG 按岗位隔离检索。

@@ -1,5 +1,9 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
+import { clearGrowthCachesForUser } from '@/lib/growth-cache';
+import { clearLearnCachesForUser } from '@/lib/learn-cache';
+import { clearReportCachesForUser } from '@/lib/report-cache';
+
 export const STORAGE_USERNAME = '@interview_agent_username';
 export const STORAGE_EMAIL = '@interview_agent_email';
 export const STORAGE_TARGET_ROLE = '@interview_agent_target_role';
@@ -149,5 +153,11 @@ export async function clearUsername(): Promise<void> {
 
 /** 退出登录：清除本地账号、邮箱与头像缓存 */
 export async function logoutLocal(): Promise<void> {
+  const u = await AsyncStorage.getItem(STORAGE_USERNAME);
+  if (u) {
+    await clearReportCachesForUser(u);
+    await clearGrowthCachesForUser(u);
+    await clearLearnCachesForUser(u);
+  }
   await AsyncStorage.multiRemove([STORAGE_USERNAME, STORAGE_EMAIL, STORAGE_AVATAR_URL, STORAGE_MOTTO, STORAGE_CURRENT_THEME]);
 }

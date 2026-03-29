@@ -11,6 +11,8 @@ type RecorderState =
 
 export function useAudioRecorder() {
   const recordingRef = useRef<Audio.Recording | null>(null);
+  /** 部分机型上 stop 后 durationMillis 恒为 0，用墙钟时间兜底 */
+  const recordingStartedAtRef = useRef<number | null>(null);
   const [state, setState] = useState<RecorderState>({ status: 'idle' });
   const [lastUri, setLastUri] = useState<string | null>(null);
   const [lastDurationMs, setLastDurationMs] = useState<number | null>(null);
@@ -44,6 +46,7 @@ export function useAudioRecorder() {
 
       await rec.prepareToRecordAsync(Audio.RecordingOptionsPresets.HIGH_QUALITY);
       await rec.startAsync();
+      recordingStartedAtRef.current = Date.now();
       setLastUri(null);
       setLastDurationMs(null);
       setState({ status: 'recording' });
@@ -62,10 +65,16 @@ export function useAudioRecorder() {
     try {
       const status = await rec.stopAndUnloadAsync();
       const uri = rec.getURI();
-      const durationMs =
-        typeof status.durationMillis === 'number' && status.durationMillis >= 0
+      const fromStatus =
+        typeof status.durationMillis === 'number' && status.durationMillis > 0
           ? status.durationMillis
-          : undefined;
+          : 0;
+      const fromWall =
+        recordingStartedAtRef.current != null ? Date.now() - recordingStartedAtRef.current : 0;
+      recordingStartedAtRef.current = null;
+      /** 优先 SDK 时长；若为 0 则用按压时长（与微信体验一致，避免误判「过短」） */
+      const durationMs =
+        fromStatus > 0 ? fromStatus : fromWall > 0 ? fromWall : undefined;
 
       if (!uri) throw new Error('Recording finished but no file URI was produced.');
       setLastUri(uri);
@@ -73,6 +82,7 @@ export function useAudioRecorder() {
       setState({ status: 'idle' });
       return { uri, durationMs };
     } catch (e: any) {
+      recordingStartedAtRef.current = null;
       setState({ status: 'error', error: e?.message ?? 'Failed to stop recording.' });
       return null;
     }

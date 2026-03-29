@@ -101,21 +101,41 @@ function invalidateCache() {
 /**
  * 简单关键词检索：路径命中加权 + 正文子串命中；返回截断片段。
  * @param {string} query
- * @param {{ limit?: number, snippetChars?: number }} opts
+ * @param {{ limit?: number, snippetChars?: number, pathPrefix?: string, pathIncludeAny?: string[] }} opts
+ * @param {string} [opts.pathPrefix] 仅检索相对路径以此前缀开头的文件（如 java_backend/ 或 web_frontend/），避免前后端知识混用
+ * @param {string[]} [opts.pathIncludeAny] 相对路径（大小写不敏感）须 **包含其中任一字串** 才参与检索，用于按知识库子目录（如 JavaGuide-main / front-end-interview-handbook-main）隔离岗位
  */
 async function searchKnowledge(query, opts = {}) {
   const limit = Math.min(50, Math.max(1, opts.limit ?? 15));
   const snippetChars = Math.min(4000, Math.max(200, opts.snippetChars ?? 600));
   const q = String(query || '').trim().toLowerCase();
-  const files = await getIndexedFiles();
+  const pathPrefix = opts.pathPrefix ? String(opts.pathPrefix).trim().replace(/\\/g, '/') : '';
+  const pathIncludeAny = Array.isArray(opts.pathIncludeAny)
+    ? opts.pathIncludeAny.map((s) => String(s).trim()).filter(Boolean)
+    : [];
+  let files = await getIndexedFiles();
+  if (pathPrefix) {
+    const p = pathPrefix.endsWith('/') ? pathPrefix : `${pathPrefix}/`;
+    files = files.filter(({ rel }) => {
+      const r = rel.replace(/\\/g, '/');
+      return r === p.slice(0, -1) || r.startsWith(p);
+    });
+  }
+  if (pathIncludeAny.length > 0) {
+    const needles = pathIncludeAny.map((s) => s.toLowerCase());
+    files = files.filter(({ rel }) => {
+      const r = rel.replace(/\\/g, '/').toLowerCase();
+      return needles.some((n) => r.includes(n));
+    });
+  }
 
   if (!q) {
-    return { hits: [], totalIndexed: files.length, root: getConfig().root };
+    return { hits: [], totalIndexed: files.length, root: getConfig().root, pathPrefix: pathPrefix || null };
   }
 
   const terms = q.split(/\s+/).filter((t) => t.length >= 2);
   if (terms.length === 0) {
-    return { hits: [], totalIndexed: files.length, root: getConfig().root };
+    return { hits: [], totalIndexed: files.length, root: getConfig().root, pathPrefix: pathPrefix || null };
   }
 
   const scored = [];
@@ -151,6 +171,7 @@ async function searchKnowledge(query, opts = {}) {
     hits: scored.slice(0, limit),
     totalIndexed: files.length,
     root: getConfig().root,
+    pathPrefix: pathPrefix || null,
   };
 }
 

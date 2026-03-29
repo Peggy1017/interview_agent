@@ -1,9 +1,17 @@
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
-import { Image } from 'expo-image';
 import React, { useMemo, useState } from 'react';
-import { Alert, Pressable, StyleSheet, TextInput, useWindowDimensions, View } from 'react-native';
+import {
+  Alert,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  TextInput,
+  useWindowDimensions,
+  View,
+} from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { TiltHeroImage } from '@/components/auth/tilt-hero-image';
 import { AppHeader } from '@/components/app/app-header';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
@@ -13,6 +21,14 @@ import { registerAccount } from '@/lib/api/auth';
 import { cacheProfileFromServer, saveEmail, saveTargetRoleId, saveUsername } from '@/lib/auth/session';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { useRouter } from 'expo-router';
+
+const CREAM_BG = '#FFF8F0';
+const INPUT_BG = '#FFFFFF';
+
+const BRAND_TITLE = '面面小智';
+const SLOGAN = 'AI 陪你练，面试更从容。';
+/** 与首页主按钮一致的浅蓝 */
+const ACCENT = '#6EB0F8';
 
 function isValidUsername(v: string) {
   const s = v.trim();
@@ -49,23 +65,18 @@ export default function RegisterScreen() {
   }, [agree, username, email, password, password2]);
 
   const inputBorder = palette.cardBorder;
-  const inputBg = palette.background;
 
   return (
-    <ThemedView style={styles.container}>
+    <ThemedView style={[styles.container, { backgroundColor: CREAM_BG }]}>
       <SafeAreaView style={styles.container} edges={['top']}>
-        <AppHeader title="注册" leading="none" />
+        <AppHeader title={BRAND_TITLE} leading="none" />
 
-        <View style={styles.body}>
+        <ScrollView
+          keyboardShouldPersistTaps="handled"
+          contentContainerStyle={styles.scrollContent}
+          showsVerticalScrollIndicator={false}>
           <View style={styles.form}>
-            <View style={[styles.heroImageWrap, { width: heroSize, height: heroSize, borderRadius: heroSize / 2 }]}>
-              <Image
-                source={require('@/logo/agent_wisdom.png')}
-                style={styles.heroImage}
-                contentFit="cover"
-                transition={120}
-              />
-            </View>
+            <TiltHeroImage size={heroSize} source={require('@/logo/agent_wisdom.png')} />
 
             <TextInput
               value={username}
@@ -75,7 +86,7 @@ export default function RegisterScreen() {
               autoCapitalize="none"
               autoCorrect={false}
               autoComplete="username"
-              style={[styles.input, { borderColor: inputBorder, backgroundColor: inputBg, color: palette.text }]}
+              style={[styles.input, { borderColor: inputBorder, backgroundColor: INPUT_BG, color: palette.text }]}
             />
 
             <TextInput
@@ -87,7 +98,7 @@ export default function RegisterScreen() {
               autoCapitalize="none"
               autoCorrect={false}
               autoComplete="email"
-              style={[styles.input, { borderColor: inputBorder, backgroundColor: inputBg, color: palette.text }]}
+              style={[styles.input, { borderColor: inputBorder, backgroundColor: INPUT_BG, color: palette.text }]}
             />
 
             <View style={styles.passwordWrap}>
@@ -102,7 +113,7 @@ export default function RegisterScreen() {
                 style={[
                   styles.input,
                   styles.inputWithIcon,
-                  { borderColor: inputBorder, backgroundColor: inputBg, color: palette.text },
+                  { borderColor: inputBorder, backgroundColor: INPUT_BG, color: palette.text },
                 ]}
               />
               <Pressable onPress={() => setShowPwd((v) => !v)} hitSlop={10} style={styles.eyeBtn}>
@@ -122,7 +133,7 @@ export default function RegisterScreen() {
                 style={[
                   styles.input,
                   styles.inputWithIcon,
-                  { borderColor: inputBorder, backgroundColor: inputBg, color: palette.text },
+                  { borderColor: inputBorder, backgroundColor: INPUT_BG, color: palette.text },
                 ]}
               />
               <Pressable onPress={() => setShowPwd2((v) => !v)} hitSlop={10} style={styles.eyeBtn}>
@@ -169,7 +180,7 @@ export default function RegisterScreen() {
               style={({ pressed }) => [
                 styles.primaryBtn,
                 {
-                  backgroundColor: palette.tint,
+                  backgroundColor: ACCENT,
                   opacity: !canRegister ? 0.45 : pressed ? 0.85 : 1,
                 },
               ]}>
@@ -177,14 +188,14 @@ export default function RegisterScreen() {
             </Pressable>
 
             <Pressable onPress={() => setAgree((v) => !v)} style={styles.agreeRow}>
-              <View style={[styles.checkbox, { borderColor: inputBorder, backgroundColor: agree ? palette.tint : 'transparent' }]}>
+              <View style={[styles.checkbox, { borderColor: inputBorder, backgroundColor: agree ? ACCENT : 'transparent' }]}>
                 {agree ? <MaterialIcons name="check" size={16} color="#fff" /> : null}
               </View>
               <ThemedText style={{ color: palette.icon }}>
                 我已阅读并同意
-                <ThemedText style={{ color: palette.tint, fontWeight: '800' }}>《用户协议》</ThemedText>
+                <ThemedText style={{ color: ACCENT, fontWeight: '800' }}>《用户协议》</ThemedText>
                 <ThemedText style={{ color: palette.icon }}> </ThemedText>
-                <ThemedText style={{ color: palette.tint, fontWeight: '800' }}>《隐私政策》</ThemedText>
+                <ThemedText style={{ color: ACCENT, fontWeight: '800' }}>《隐私政策》</ThemedText>
               </ThemedText>
             </Pressable>
 
@@ -193,29 +204,42 @@ export default function RegisterScreen() {
               style={({ pressed }) => [{ opacity: pressed ? 0.7 : 1 }, styles.bottomLink]}>
               <ThemedText style={{ color: palette.icon }}>
                 已有账号？
-                <ThemedText style={{ color: palette.tint, fontWeight: '900' }}> 去登录</ThemedText>
+                <ThemedText style={{ color: ACCENT, fontWeight: '900' }}> 去登录</ThemedText>
               </ThemedText>
             </Pressable>
           </View>
-        </View>
+
+          <View style={styles.sloganBlock}>
+            <ThemedText style={styles.slogan}>{SLOGAN}</ThemedText>
+          </View>
+        </ScrollView>
       </SafeAreaView>
     </ThemedView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#FFFFFF' },
-  body: { flex: 1, paddingHorizontal: 16, paddingTop: 8 },
-  form: { gap: 12, paddingTop: 6 },
-  heroImageWrap: {
-    alignSelf: 'center',
-    overflow: 'hidden',
-    marginBottom: 12,
-    backgroundColor: '#F1F5F9',
+  container: { flex: 1 },
+  scrollContent: {
+    flexGrow: 1,
+    paddingHorizontal: 16,
+    paddingTop: 8,
+    paddingBottom: 28,
   },
-  heroImage: {
-    width: '100%',
-    height: '100%',
+  form: { gap: 12, paddingTop: 6 },
+  sloganBlock: {
+    flexGrow: 1,
+    justifyContent: 'flex-end',
+    paddingTop: 32,
+    paddingBottom: 8,
+    minHeight: 72,
+  },
+  slogan: {
+    textAlign: 'center',
+    fontSize: 15,
+    lineHeight: 22,
+    color: '#78716C',
+    letterSpacing: 0.5,
   },
   input: {
     height: 48,

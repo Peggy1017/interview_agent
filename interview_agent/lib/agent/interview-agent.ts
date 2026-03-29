@@ -8,7 +8,8 @@ import { toLlmMessagesForInterview, type InterviewFeedbackMode } from '@/lib/int
 
 import { chatWithAgent } from '@/lib/agent/openai';
 
-
+/** 与后端 `POST /api/ai/interview/voice-stream` 一致（单词为 interview，勿写成 interivew） */
+const INTERVIEW_VOICE_STREAM_PATH = '/api/ai/interview/voice-stream';
 
 export type InterviewAssistantParams = {
 
@@ -40,6 +41,14 @@ export type InterviewAssistantParams = {
 
   feedbackMode?: InterviewFeedbackMode;
 
+  /** 与 engine 阶段一致，后端追加到 system（如 project_deep、closing_question） */
+
+  interviewPhase?: string;
+
+  /** 可选：覆盖 RAG 用途 question | follow_up | evaluate；不传则由后端按阶段推断 */
+
+  ragIntent?: 'question' | 'follow_up' | 'evaluate';
+
 };
 
 
@@ -51,6 +60,10 @@ export type InterviewAssistantResult = {
   /** 后端返回的会话 id，首轮后需保存以便续写 */
 
   conversationId?: string;
+
+  /** 语音接口 /api/ai/interview/voice-stream 在 done 中带上的识别文本 */
+
+  userTranscript?: string;
 
 };
 
@@ -91,6 +104,18 @@ function buildChatRequestBody(params: InterviewAssistantParams): Record<string, 
   if (params.interviewCompleted === true) {
 
     body.interviewCompleted = true;
+
+  }
+
+  if (params.interviewPhase && String(params.interviewPhase).trim()) {
+
+    body.interviewPhase = String(params.interviewPhase).trim();
+
+  }
+
+  if (params.ragIntent === 'question' || params.ragIntent === 'follow_up' || params.ragIntent === 'evaluate') {
+
+    body.ragIntent = params.ragIntent;
 
   }
 
@@ -240,6 +265,8 @@ type SseEvt = {
 
   message?: string;
 
+  userTranscript?: string;
+
 };
 
 /**
@@ -257,6 +284,8 @@ function parseInterviewSseBody(sseText: string, handlers: StreamInterviewHandler
   let full = '';
 
   let conversationId: string | undefined;
+
+  let userTranscriptOut: string | undefined;
 
   let sep: number;
 
@@ -287,6 +316,12 @@ function parseInterviewSseBody(sseText: string, handlers: StreamInterviewHandler
       if (evt.conversationId) {
 
         conversationId = evt.conversationId;
+
+      }
+
+      if (typeof evt.userTranscript === 'string' && evt.userTranscript.length > 0) {
+
+        userTranscriptOut = evt.userTranscript;
 
       }
 
@@ -372,7 +407,7 @@ function parseInterviewSseBody(sseText: string, handlers: StreamInterviewHandler
 
   }
 
-  return { text: full.trim(), conversationId };
+  return { text: full.trim(), conversationId, userTranscript: userTranscriptOut };
 
 }
 
@@ -464,6 +499,8 @@ export async function streamInterviewAssistantReply(
 
   let conversationId: string | undefined;
 
+  let userTranscript: string | undefined;
+
 
 
   while (true) {
@@ -498,11 +535,11 @@ export async function streamInterviewAssistantReply(
 
       if (!jsonStr) continue;
 
-      let evt: { type?: string; text?: string; fullText?: string; conversationId?: string; message?: string };
+      let evt: SseEvt;
 
       try {
 
-        evt = JSON.parse(jsonStr) as { type?: string; text?: string; fullText?: string; conversationId?: string; message?: string };
+        evt = JSON.parse(jsonStr) as SseEvt;
 
       } catch {
 
@@ -538,6 +575,12 @@ export async function streamInterviewAssistantReply(
 
         }
 
+        if (typeof evt.userTranscript === 'string' && evt.userTranscript.length > 0) {
+
+          userTranscript = evt.userTranscript;
+
+        }
+
       }
 
       if (evt.type === 'error') {
@@ -570,13 +613,15 @@ export async function streamInterviewAssistantReply(
 
       try {
 
-        const evt = JSON.parse(jsonStr) as { type?: string; fullText?: string; conversationId?: string };
+        const evt = JSON.parse(jsonStr) as SseEvt;
 
         if (evt.type === 'done') {
 
           if (typeof evt.fullText === 'string' && evt.fullText.length > 0) full = evt.fullText;
 
           if (evt.conversationId) conversationId = evt.conversationId;
+
+          if (typeof evt.userTranscript === 'string' && evt.userTranscript.length > 0) userTranscript = evt.userTranscript;
 
         }
 
@@ -592,7 +637,267 @@ export async function streamInterviewAssistantReply(
 
 
 
-  return { text: full.trim(), conversationId };
+  return { text: full.trim(), conversationId, userTranscript };
+
+}
+
+
+
+export type VoiceStreamInterviewParams = {
+
+  audioUri: string;
+
+  audioName?: string;
+
+  audioType?: string;
+
+  userId: string;
+
+  conversationId: string | null;
+
+  roleId: RoleId;
+
+  aiId?: string;
+
+  interviewCompleted?: boolean;
+
+  feedbackMode?: InterviewFeedbackMode;
+
+  interviewPhase?: string;
+
+  ragIntent?: 'question' | 'follow_up' | 'evaluate';
+
+  signal?: AbortSignal;
+
+};
+
+
+
+/**
+
+ * 上传录音到后端：ASR（qwen3-asr-flash-filetrans / 回退 flash）+ 与 /api/ai/chat/stream 相同流式回复
+
+ */
+
+export async function streamInterviewVoiceReply(
+
+  params: VoiceStreamInterviewParams,
+
+  handlers: StreamInterviewHandlers,
+
+): Promise<InterviewAssistantResult> {
+
+  const base = getApiBaseUrl();
+
+  if (!base) {
+
+    throw new Error('未配置 EXPO_PUBLIC_API_BASE_URL，无法使用服务端语音识别');
+
+  }
+
+  const form = new FormData();
+
+  form.append('audio', {
+
+    uri: params.audioUri,
+
+    name: params.audioName ?? 'audio.m4a',
+
+    type: params.audioType ?? 'audio/m4a',
+
+  } as unknown as Blob); // React Native FormData file shape
+
+  form.append('userId', params.userId);
+
+  if (params.conversationId) {
+
+    form.append('conversationId', params.conversationId);
+
+  }
+
+  form.append('roleId', params.roleId);
+
+  form.append('aiId', params.aiId ?? getDefaultAiId());
+
+  form.append('feedbackMode', params.feedbackMode ?? 'per_turn');
+
+  if (params.interviewCompleted === true) {
+
+    form.append('interviewCompleted', 'true');
+
+  }
+
+  if (params.interviewPhase && String(params.interviewPhase).trim()) {
+
+    form.append('interviewPhase', String(params.interviewPhase).trim());
+
+  }
+
+  if (params.ragIntent === 'question' || params.ragIntent === 'follow_up' || params.ragIntent === 'evaluate') {
+
+    form.append('ragIntent', params.ragIntent);
+
+  }
+
+  const url = `${base.replace(/\/$/, '')}${INTERVIEW_VOICE_STREAM_PATH}`;
+
+  const res = await fetch(url, {
+
+    method: 'POST',
+
+    body: form,
+
+    headers: { Accept: 'text/event-stream' },
+
+    signal: params.signal,
+
+  });
+
+  if (!res.ok) {
+
+    const t = await res.text().catch(() => '');
+
+    throw new Error(`Voice stream ${res.status}: ${t.slice(0, 400)}`);
+
+  }
+
+  const reader = res.body?.getReader?.();
+
+  if (!reader) {
+
+    const bodyText = await res.text();
+
+    return parseInterviewSseBody(bodyText, handlers);
+
+  }
+
+  const decoder = new TextDecoder();
+
+  let buffer = '';
+
+  let full = '';
+
+  let conversationId: string | undefined;
+
+  let userTranscript: string | undefined;
+
+  while (true) {
+
+    const { done, value } = await reader.read();
+
+    if (done) break;
+
+    buffer += decoder.decode(value, { stream: true });
+
+    let sep: number;
+
+    while ((sep = buffer.indexOf('\n\n')) >= 0) {
+
+      const block = buffer.slice(0, sep);
+
+      buffer = buffer.slice(sep + 2);
+
+      const line = block
+
+        .split('\n')
+
+        .map((l) => l.trim())
+
+        .find((l) => l.startsWith('data:'));
+
+      if (!line) continue;
+
+      const jsonStr = line.slice(5).trim();
+
+      if (!jsonStr) continue;
+
+      let evt: SseEvt;
+
+      try {
+
+        evt = JSON.parse(jsonStr) as SseEvt;
+
+      } catch {
+
+        continue;
+
+      }
+
+      if (evt.type === 'delta' && evt.text) {
+
+        full += evt.text;
+
+        handlers.onDelta(evt.text);
+
+      }
+
+      if (evt.type === 'thinking' && evt.text) {
+
+        handlers.onThinking?.(evt.text);
+
+      }
+
+      if (evt.type === 'done') {
+
+        if (typeof evt.fullText === 'string' && evt.fullText.length > 0) full = evt.fullText;
+
+        if (evt.conversationId) conversationId = evt.conversationId;
+
+        if (typeof evt.userTranscript === 'string' && evt.userTranscript.length > 0) userTranscript = evt.userTranscript;
+
+      }
+
+      if (evt.type === 'error') {
+
+        throw new Error(evt.message ?? 'Stream error');
+
+      }
+
+    }
+
+  }
+
+  if (buffer.trim()) {
+
+    const line = buffer
+
+      .trim()
+
+      .split('\n')
+
+      .map((l) => l.trim())
+
+      .find((l) => l.startsWith('data:'));
+
+    if (line) {
+
+      const jsonStr = line.slice(5).trim();
+
+      try {
+
+        const evt = JSON.parse(jsonStr) as SseEvt;
+
+        if (evt.type === 'done') {
+
+          if (typeof evt.fullText === 'string' && evt.fullText.length > 0) full = evt.fullText;
+
+          if (evt.conversationId) conversationId = evt.conversationId;
+
+          if (typeof evt.userTranscript === 'string' && evt.userTranscript.length > 0) userTranscript = evt.userTranscript;
+
+        }
+
+      } catch {
+
+        /* ignore */
+
+      }
+
+    }
+
+  }
+
+  return { text: full.trim(), conversationId, userTranscript };
 
 }
 

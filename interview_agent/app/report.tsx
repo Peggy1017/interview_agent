@@ -1,101 +1,384 @@
-import React, { useMemo } from 'react';
-import { ScrollView, StyleSheet, View } from 'react-native';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  Platform,
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { AppHeader } from '@/components/app/app-header';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
+import { AppButton } from '@/components/ui/button';
 import { Card, CardBody, CardHeader } from '@/components/ui/card';
+import { FormattedFeedbackText } from '@/components/ui/formatted-feedback-text';
+import { IconSymbol } from '@/components/ui/icon-symbol';
+import { getApiBaseUrl } from '@/constants/api';
 import { Colors, UI } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
-import { ROLES } from '@/lib/content/roles';
-import { useRouter } from 'expo-router';
+import {
+  countCompletedConversationsForRole,
+  fetchInterviewConversations,
+  fetchInterviewReport,
+  pickLatestCompletedConversationForRole,
+  type InterviewReportPayload,
+  type ServerConversation,
+} from '@/lib/api/interviews';
+import { getUsername } from '@/lib/auth/session';
+import { ROLES, getRole, type RoleId } from '@/lib/content/roles';
+import { getReportSnapshot, saveReportSnapshot } from '@/lib/report-cache';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 
-type ScoreRow = { label: string; score: number; hint: string };
+const CREAM_BG = '#FFF8F0';
+const CARD_CREAM = '#FFFBF5';
+const ACCENT_BLUE = '#6EB0F8';
+const BAR_BG = 'rgba(100, 80, 50, 0.10)';
+
+function paramFirst(v: string | string[] | undefined): string | undefined {
+  const s = Array.isArray(v) ? v[0] : v;
+  return typeof s === 'string' && s.length > 0 ? s : undefined;
+}
 
 export default function ReportScreen() {
   const router = useRouter();
+  const params = useLocalSearchParams<{ conversationId?: string; roleId?: string }>();
+  const conversationIdParam = paramFirst(params.conversationId);
+  const roleIdParam = paramFirst(params.roleId);
+
+  /** 为 true 时优先使用路由里的 conversationId；用户切换岗位后为 false，按岗位取最近一场 */
+  const [preferRouteConversation, setPreferRouteConversation] = useState(() => !!conversationIdParam);
+  const suppressRoleTabEffectRef = useRef(false);
+  const didAlignTabFromDeepLinkReport = useRef(false);
+
   const colorScheme = useColorScheme();
   const palette = Colors[colorScheme ?? 'light'];
 
-  // Demo report: front-end only; later we can feed in real transcript + LLM analysis.
-  const role = ROLES[0];
-  const scores: ScoreRow[] = useMemo(
-    () => [
-      { label: '技术正确性', score: 78, hint: '概念整体正确，但需要更多边界与例子' },
-      { label: '知识深度', score: 72, hint: '能说明“是什么”，但“为什么/取舍”略少' },
-      { label: '逻辑与结构', score: 80, hint: '表达结构清晰，建议用 STAR/指标化更稳定' },
-      { label: '岗位匹配度', score: 76, hint: '与核心栈相关性较高，建议补充关键项目细节' },
-      { label: '表达表现', score: 70, hint: '语速略快，建议“结论先行+分点”' },
-    ],
-    []
+  const [roleTab, setRoleTab] = useState<RoleId>(() =>
+    roleIdParam === 'web_frontend' ? 'web_frontend' : 'java_backend',
+  );
+  const [report, setReport] = useState<InterviewReportPayload | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [resolvedConversationId, setResolvedConversationId] = useState<string | null>(null);
+  const [completedByRole, setCompletedByRole] = useState({ java_backend: 0, web_frontend: 0 });
+
+  const cardChrome = useMemo(
+    () => [styles.cardSurface, styles.cardShadow, { borderColor: palette.cardBorder, backgroundColor: CARD_CREAM }],
+    [palette.cardBorder],
   );
 
-  const overall = Math.round(scores.reduce((a, b) => a + b.score, 0) / scores.length);
+  const load = useCallback(
+    async (opts?: { refresh?: boolean }) => {
+      const base = getApiBaseUrl();
+      if (!base) {
+        setError('未配置 EXPO_PUBLIC_API_BASE_URL，无法加载报告');
+        setLoading(false);
+        setReport(null);
+        return;
+      }
+
+      const uid = ((await getUsername()) ?? '').trim();
+      if (!uid) {
+        setError('请先登录');
+        setLoading(false);
+        setReport(null);
+        return;
+      }
+
+      let list: ServerConversation[] = [];
+      try {
+        list = await fetchInterviewConversations(uid);
+      } catch {
+        setError('无法拉取面试记录');
+        setLoading(false);
+        setReport(null);
+        return;
+      }
+
+      setCompletedByRole({
+        java_backend: countCompletedConversationsForRole(list, 'java_backend'),
+        web_frontend: countCompletedConversationsForRole(list, 'web_frontend'),
+      });
+
+      let cid: string | null = null;
+      if (preferRouteConversation && conversationIdParam) {
+        cid = conversationIdParam;
+      } else {
+        const latest = pickLatestCompletedConversationForRole(list, roleTab);
+        cid = latest?.id ?? null;
+      }
+
+      if (!cid) {
+        setError('该岗位下暂无已完成的面试，请先完成一场对应岗位的模拟面试');
+        setLoading(false);
+        setReport(null);
+        setResolvedConversationId(null);
+        return;
+      }
+
+      setResolvedConversationId(cid);
+
+      if (!opts?.refresh) {
+        const snap = await getReportSnapshot(uid, roleTab);
+        if (snap?.conversationId === cid && snap.report) {
+          setReport(snap.report);
+          setError(null);
+          setLoading(false);
+        }
+      }
+
+      try {
+        const data = await fetchInterviewReport(uid, cid, { refresh: opts?.refresh });
+        setReport(data);
+        setError(null);
+        await saveReportSnapshot(uid, roleTab, cid, data);
+
+        if (conversationIdParam && preferRouteConversation && !didAlignTabFromDeepLinkReport.current && data.roleId) {
+          didAlignTabFromDeepLinkReport.current = true;
+          const rid = data.roleId === 'web_frontend' ? 'web_frontend' : 'java_backend';
+          if (rid !== roleTab) {
+            suppressRoleTabEffectRef.current = true;
+            setRoleTab(rid);
+          }
+        }
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        const code = (e as Error & { code?: string }).code;
+        if (code === 'NOT_COMPLETED' || msg.includes('未完成')) {
+          setError('该场面试尚未结束，无法生成报告。请从首页或历史继续完成面试。');
+        } else {
+          setError(msg || '加载失败');
+        }
+        if (!opts?.refresh) {
+          const snap = await getReportSnapshot(uid, roleTab);
+          if (snap?.conversationId === cid && snap.report) {
+            setReport(snap.report);
+          } else {
+            setReport(null);
+          }
+        } else {
+          setReport(null);
+        }
+      } finally {
+        setLoading(false);
+        setRefreshing(false);
+      }
+    },
+    [roleTab, conversationIdParam, preferRouteConversation],
+  );
+
+  useEffect(() => {
+    if (suppressRoleTabEffectRef.current) {
+      suppressRoleTabEffectRef.current = false;
+      return;
+    }
+    setLoading(true);
+    void load();
+  }, [load, roleTab]);
+
+  /** 下拉：仅同步服务端已缓存的报告，不触发大模型重新生成 */
+  const onPullSync = useCallback(() => {
+    setRefreshing(true);
+    void load({ refresh: false });
+  }, [load]);
+
+  const onRefreshReport = useCallback(() => {
+    setRefreshing(true);
+    void load({ refresh: true });
+  }, [load]);
+
+  const roleDisplay = useMemo(() => {
+    const rid = (report?.roleId || roleTab || 'java_backend') as RoleId;
+    try {
+      return getRole(rid).name;
+    } catch {
+      return report?.roleName ?? 'Java 后端工程师';
+    }
+  }, [report?.roleId, report?.roleName, roleTab]);
+
+  const suggestionsLines = useMemo(() => {
+    const s = report?.suggestions?.trim() ?? '';
+    if (!s) return [];
+    return s
+      .split(/\n+/)
+      .map((x) => x.trim())
+      .filter(Boolean);
+  }, [report?.suggestions]);
+
+  /** 带 conversationId：历史/面试结束进入，单场报告；否则为岗位下最近一场 */
+  const isSingleSessionRoute = !!conversationIdParam;
+  const headerTitle = isSingleSessionRoute ? '单场面试报告' : '多维度评分报告';
 
   return (
-    <ThemedView style={styles.container}>
-      <SafeAreaView style={styles.container} edges={['top']}>
-        <AppHeader title="多维度评分报告" onPressMenu={() => router.back()} />
+    <ThemedView style={[styles.container, { backgroundColor: CREAM_BG }]}>
+      <SafeAreaView style={[styles.container, { backgroundColor: CREAM_BG }]} edges={['top']}>
+        <AppHeader
+          title={headerTitle}
+          onPressMenu={() => router.back()}
+          right={
+            <Pressable
+              onPress={onRefreshReport}
+              disabled={loading || refreshing}
+              hitSlop={10}
+              style={({ pressed }) => [{ opacity: loading || refreshing ? 0.4 : pressed ? 0.7 : 1 }]}>
+              <IconSymbol name="arrow.clockwise" size={22} color={ACCENT_BLUE} />
+            </Pressable>
+          }
+        />
 
-        <ScrollView contentContainerStyle={styles.body}>
-          <Card style={styles.card}>
-            <CardHeader>
-              <ThemedText type="defaultSemiBold">岗位</ThemedText>
-              <ThemedText style={{ color: palette.icon }}>{role.name}</ThemedText>
-            </CardHeader>
-          </Card>
+        <View style={styles.toolbar}>
+          <View style={styles.roleTabs}>
+            {ROLES.map((r) => {
+              const active = r.id === roleTab;
+              const n = r.id === 'web_frontend' ? completedByRole.web_frontend : completedByRole.java_backend;
+              return (
+                <Pressable
+                  key={r.id}
+                  onPress={() => {
+                    if (r.id === roleTab) return;
+                    setPreferRouteConversation(false);
+                    setRoleTab(r.id);
+                  }}
+                  style={({ pressed }) => [
+                    styles.roleTab,
+                    {
+                      borderColor: active ? ACCENT_BLUE : palette.cardBorder,
+                      backgroundColor: active ? 'rgba(110,176,248,0.18)' : CREAM_BG,
+                      opacity: pressed ? 0.9 : 1,
+                    },
+                  ]}>
+                  <ThemedText style={{ fontWeight: '800', color: active ? ACCENT_BLUE : palette.text }}>{r.name}</ThemedText>
+                  <ThemedText style={[styles.roleTabMeta, { color: palette.icon }]}>{n} 场</ThemedText>
+                </Pressable>
+              );
+            })}
+          </View>
+        </View>
 
-          <Card style={styles.card}>
-            <CardHeader>
-              <ThemedText type="defaultSemiBold">综合得分</ThemedText>
-            </CardHeader>
-            <CardBody>
-              <View style={{ flexDirection: 'row', alignItems: 'flex-end', gap: 8 }}>
-                <ThemedText style={{ fontSize: 44, fontWeight: '900' }}>{overall}</ThemedText>
-                <ThemedText style={{ color: palette.icon, marginBottom: 10 }}>/ 100</ThemedText>
-              </View>
-              <ThemedText style={{ color: palette.icon }}>建议：优先补齐“项目深挖细节”和“系统性表达”。</ThemedText>
-            </CardBody>
-          </Card>
+        {loading && !report ? (
+          <View style={styles.centerBox}>
+            <ActivityIndicator size="large" color={ACCENT_BLUE} />
+            <ThemedText style={[styles.hint, { color: palette.icon }]}>正在加载报告…</ThemedText>
+          </View>
+        ) : error ? (
+          <ScrollView contentContainerStyle={styles.body} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onPullSync} />}>
+            <Card style={[styles.card, ...cardChrome]}>
+              <CardBody>
+                <ThemedText style={{ color: palette.text }}>{error}</ThemedText>
+                <View style={{ marginTop: 16 }}>
+                  <AppButton title="返回首页" onPress={() => router.replace('/home')} style={{ backgroundColor: ACCENT_BLUE }} />
+                </View>
+              </CardBody>
+            </Card>
+          </ScrollView>
+        ) : report ? (
+          <ScrollView
+            contentContainerStyle={styles.body}
+            refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onPullSync} tintColor={ACCENT_BLUE} />}>
+            <Card style={[styles.card, ...cardChrome]}>
+              <CardHeader>
+                <ThemedText type="defaultSemiBold">岗位</ThemedText>
+                <ThemedText style={{ color: palette.icon }}>{roleDisplay}</ThemedText>
+                <ThemedText style={{ color: palette.icon, fontSize: 12, marginTop: 4, lineHeight: 18 }}>
+                  {isSingleSessionRoute
+                    ? '基于本场面试记录与多维度评分生成'
+                    : '基于该岗位下最近一场已完成面试'}
+                </ThemedText>
+              </CardHeader>
+            </Card>
 
-          <Card style={styles.card}>
-            <CardHeader>
-              <ThemedText type="defaultSemiBold">多维度分析</ThemedText>
-              <ThemedText style={{ color: palette.icon }}>技术 + 表达 + 逻辑 + 匹配度</ThemedText>
-            </CardHeader>
-            <CardBody>
-              <View style={{ gap: 10 }}>
-                {scores.map((s) => (
-                  <View key={s.label} style={{ gap: 6 }}>
-                    <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
-                      <ThemedText>{s.label}</ThemedText>
-                      <ThemedText style={{ color: palette.icon }}>{s.score}</ThemedText>
+            <Card style={[styles.card, ...cardChrome]}>
+              <CardHeader>
+                <ThemedText type="defaultSemiBold">综合得分</ThemedText>
+              </CardHeader>
+              <CardBody>
+                <View style={styles.scoreRow}>
+                  <Text
+                    style={[
+                      styles.scoreNumber,
+                      {
+                        color: palette.text,
+                        ...(Platform.OS === 'android' ? { includeFontPadding: false } : {}),
+                      },
+                    ]}
+                    allowFontScaling={false}>
+                    {report.overallScore}
+                  </Text>
+                  <ThemedText style={[styles.scoreUnit, { color: palette.icon }]}>/ 100</ThemedText>
+                </View>
+                {report.overallSummary ? (
+                  <FormattedFeedbackText
+                    text={report.overallSummary}
+                    style={[styles.summaryText, { color: palette.icon }]}
+                  />
+                ) : null}
+              </CardBody>
+            </Card>
+
+            <Card style={[styles.card, ...cardChrome]}>
+              <CardHeader>
+                <ThemedText type="defaultSemiBold">多维度分析</ThemedText>
+                <ThemedText style={{ color: palette.icon }}>由大模型结合本场对话与评分生成</ThemedText>
+              </CardHeader>
+              <CardBody>
+                <View style={{ gap: 14 }}>
+                  {report.dimensions.map((d) => (
+                    <View key={d.label} style={{ gap: 6 }}>
+                      <View style={styles.dimHead}>
+                        <ThemedText style={styles.dimLabel} numberOfLines={2}>
+                          {d.label}
+                        </ThemedText>
+                        <ThemedText style={[styles.dimScore, { color: palette.tint }]}>{d.score}</ThemedText>
+                      </View>
+                      <View style={[styles.barBg, { backgroundColor: BAR_BG }]}>
+                        <View style={[styles.barFill, { width: `${Math.min(100, Math.max(0, d.score))}%`, backgroundColor: ACCENT_BLUE }]} />
+                      </View>
+                      <FormattedFeedbackText
+                        text={d.feedback}
+                        style={{ color: palette.icon, lineHeight: 22 }}
+                      />
                     </View>
-                    <View style={[styles.barBg, { backgroundColor: 'rgba(0,0,0,0.08)' }]}>
-                      <View style={[styles.barFill, { width: `${s.score}%`, backgroundColor: palette.tint }]} />
-                    </View>
-                    <ThemedText style={{ color: palette.icon }}>{s.hint}</ThemedText>
+                  ))}
+                </View>
+              </CardBody>
+            </Card>
+
+            <Card style={[styles.card, ...cardChrome]}>
+              <CardHeader>
+                <ThemedText type="defaultSemiBold">改进建议</ThemedText>
+                <ThemedText style={{ color: palette.icon }}>由大模型结合本场得分与反馈生成</ThemedText>
+              </CardHeader>
+              <CardBody>
+                {suggestionsLines.length > 0 ? (
+                  <View style={{ gap: 10 }}>
+                    {suggestionsLines.map((line, i) => (
+                      <ThemedText key={`${i}-${line.slice(0, 12)}`} style={{ color: palette.text, lineHeight: 24 }}>
+                        {line.startsWith('•') || line.startsWith('-') || /^\d+[.)]/.test(line) ? line : `• ${line}`}
+                      </ThemedText>
+                    ))}
                   </View>
-                ))}
-              </View>
-            </CardBody>
-          </Card>
+                ) : (
+                  <ThemedText style={{ color: palette.icon }}>{report.suggestions || '暂无'}</ThemedText>
+                )}
+              </CardBody>
+            </Card>
 
-          <Card style={styles.card}>
-            <CardHeader>
-              <ThemedText type="defaultSemiBold">改进建议（示例）</ThemedText>
-              <ThemedText style={{ color: palette.icon }}>可生成个性化练习计划</ThemedText>
-            </CardHeader>
-            <CardBody>
-              <ThemedText style={{ color: palette.icon }}>
-                - 训练“结论先行”：每个问题先用 1 句话给结论，再分 3 点展开{'\n'}
-                - 项目复盘模板：背景/指标/你做了什么/难点与取舍/结果{'\n'}
-                - 每天 20 分钟：选 1 道题→录音→复盘→二次回答
+            {resolvedConversationId ? (
+              <ThemedText style={[styles.footerMeta, { color: palette.icon }]}>
+                会话 {resolvedConversationId.slice(0, 8)}…
+                {report.generatedAt
+                  ? ` · ${new Date(report.generatedAt).toLocaleString('zh-CN')}`
+                  : ''}
               </ThemedText>
-            </CardBody>
-          </Card>
-        </ScrollView>
+            ) : null}
+          </ScrollView>
+        ) : null}
       </SafeAreaView>
     </ThemedView>
   );
@@ -103,9 +386,69 @@ export default function ReportScreen() {
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
-  body: { padding: 16, gap: 12, paddingBottom: 28 },
-  card: { borderRadius: UI.radius },
+  toolbar: { paddingHorizontal: 16, paddingBottom: 8 },
+  roleTabs: { flexDirection: 'row', gap: 10 },
+  roleTab: {
+    flex: 1,
+    paddingVertical: 10,
+    paddingHorizontal: 8,
+    borderRadius: UI.radiusLg,
+    borderWidth: 1,
+    alignItems: 'center',
+    gap: 4,
+  },
+  roleTabMeta: { fontSize: 12, fontWeight: '600', marginTop: 2 },
+  body: { padding: 16, gap: 12, paddingBottom: 32 },
+  card: { borderRadius: UI.radiusLg },
+  cardSurface: { borderWidth: 1 },
+  cardShadow: {
+    shadowColor: '#1e293b',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.08,
+    shadowRadius: 12,
+    elevation: 6,
+  },
+  centerBox: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 12,
+    padding: 24,
+  },
+  hint: { marginTop: 8 },
+  scoreRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginBottom: 8,
+  },
+  /** lineHeight ≥ fontSize，避免 Android 上数字顶部/底部被裁切 */
+  scoreNumber: {
+    fontSize: 56,
+    lineHeight: 64,
+    fontWeight: '900',
+    flexShrink: 0,
+  },
+  scoreUnit: {
+    fontSize: 18,
+    fontWeight: '700',
+    marginBottom: 10,
+    lineHeight: 22,
+  },
+  summaryText: {
+    marginTop: 4,
+    lineHeight: 22,
+  },
+  dimHead: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'flex-start',
+    gap: 12,
+  },
+  dimLabel: { flex: 1, fontWeight: '600' },
+  dimScore: { fontWeight: '800', fontSize: 16 },
   barBg: { height: 10, borderRadius: 999, overflow: 'hidden' },
   barFill: { height: 10, borderRadius: 999 },
+  footerMeta: { fontSize: 12, textAlign: 'center', marginTop: 4 },
 });
-

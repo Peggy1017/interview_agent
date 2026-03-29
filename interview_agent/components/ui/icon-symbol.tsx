@@ -24,14 +24,19 @@ const MAPPING = {
   /** 新对话 */
   'square.and.pencil': 'post-add',
   'mic.fill': 'mic',
+  /** 语音模式切回键盘输入 */
+  keyboard: 'keyboard',
   plus: 'add',
   'paperclip': 'attach-file',
   photo: 'photo-camera',
   'briefcase.fill': 'work',
   'play.fill': 'play-arrow',
+  'pause.fill': 'pause',
   'chart.line.uptrend.xyaxis': 'show-chart',
   'gearshape.fill': 'settings',
   'person.crop.circle.fill': 'account-circle',
+  /** 刷新 */
+  'arrow.clockwise': 'refresh',
 } as IconMapping;
 
 /**

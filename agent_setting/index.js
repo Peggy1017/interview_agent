@@ -4,6 +4,8 @@ const mongoose = require('mongoose');
 const http = require('http');
 const { Server } = require('socket.io');
 require('dotenv').config(); // 读取 .env 文件中的环境变量
+const path = require('path');
+const fs = require('fs');
 
 // 2. 创建一个 Express 应用
 const app = express();
@@ -67,7 +69,10 @@ async function initializeTestUsers() {
 app.use((req, res, next) => {
   res.header('Access-Control-Allow-Origin', '*');
   res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-  res.header('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept');
+  res.header(
+    'Access-Control-Allow-Headers',
+    'Origin, X-Requested-With, Content-Type, Accept, Authorization',
+  );
   if (req.method === 'OPTIONS') {
     res.sendStatus(200);
   } else {
@@ -79,6 +84,12 @@ app.use((req, res, next) => {
 // 增加请求体大小限制以支持图片上传（10MB）
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
+/** 语音识别 file_url 公网访问（配合 PUBLIC_BASE_URL + qwen3-asr-flash-filetrans） */
+const ASR_PUBLIC_DIR = path.join(__dirname, 'public', 'asr-temp');
+if (!fs.existsSync(ASR_PUBLIC_DIR)) {
+  fs.mkdirSync(ASR_PUBLIC_DIR, { recursive: true });
+}
+app.use('/asr-temp', express.static(ASR_PUBLIC_DIR));
 // 6. 定义 User 模型（用户数据格式）
 const userSchema = new mongoose.Schema({
   username: {
@@ -132,6 +143,11 @@ const userSchema = new mongoose.Schema({
     interviewRounds: { type: Number, default: 10, min: 5, max: 15 },
     interviewLanguage: { type: String, enum: ['zh', 'en'], default: 'zh' },
     feedbackMode: { type: String, enum: ['per_turn', 'summary'], default: 'per_turn' },
+  },
+  /** 能力成长曲线：各岗位最近一次大模型分析（非 refresh 时复用） */
+  growthInsightLlmByRole: {
+    type: mongoose.Schema.Types.Mixed,
+    default: {},
   },
 });
 
@@ -208,6 +224,12 @@ const interviewConversationSchema = new mongoose.Schema({
   /** 是否已完成整场面试（如 10 轮技术问答结束进入收尾） */
   completed: { type: Boolean, default: false },
   completedAt: { type: Date, default: null },
+  /** 综合分 0–100，可选；由业务在结束时写入 */
+  score: { type: Number, default: null },
+  /** 薄弱项简述，可选 */
+  weaknesses: { type: String, default: '' },
+  /** 多维度评分报告缓存：LLM 生成的 overallScore、dimensions、suggestions 等 */
+  interviewReport: { type: mongoose.Schema.Types.Mixed, default: null },
   createdAt: { type: Date, default: Date.now },
   updatedAt: { type: Date, default: Date.now },
 });
@@ -229,6 +251,23 @@ const interviewTurnSchema = new mongoose.Schema({
 });
 interviewTurnSchema.index({ conversationId: 1, createdAt: 1 });
 const InterviewTurn = mongoose.model('InterviewTurn', interviewTurnSchema);
+
+/** 个性化提升 · 岗位练习：仅完整完成 10 题并生成总评后落库 */
+const learnPracticeSessionSchema = new mongoose.Schema({
+  userId: { type: String, required: true, index: true },
+  roleId: { type: String, required: true },
+  overallScore: { type: Number, required: true },
+  overallFeedback: { type: String, default: '' },
+  rounds: { type: [mongoose.Schema.Types.Mixed], default: [] },
+  completedAt: { type: Date, default: Date.now },
+  createdAt: { type: Date, default: Date.now },
+});
+learnPracticeSessionSchema.index({ userId: 1, completedAt: -1 });
+const LearnPracticeSession = mongoose.model('LearnPracticeSession', learnPracticeSessionSchema);
+
+/** 个性化提升（须晚于 InterviewConversation 模型注册） */
+const learnPlanLib = require('./lib/learn-plan');
+const learnPracticeLib = require('./lib/learn-practice');
 
 function clampInt(v, min, max, fallback) {
   const n = typeof v === 'number' ? v : parseInt(String(v), 10);
@@ -299,6 +338,146 @@ function profilePayloadFromUser(userDoc) {
 app.get('/', (req, res) => {
   res.json({ message: 'Server is running!', status: 'ok' });
 });
+
+/**
+ * GET /api/interviews/learn-plan?userId=
+ * 个性化提升（大模型根据已完成面试生成薄弱项 + 练习题）；放在文件前部确保进程加载时即注册
+ */
+async function handleLearnPlan(req, res) {
+  try {
+    const userId = String(req.query.userId || '').trim();
+    if (!userId) return res.status(400).json({ error: 'userId is required' });
+    const data = await learnPlanLib.getLearnPlan(userId);
+    res.json(data);
+  } catch (err) {
+    console.error('[learn-plan]', err);
+    res.status(500).json({ error: err.message || '个性化提升生成失败' });
+  }
+}
+app.get('/api/interviews/learn-plan', handleLearnPlan);
+app.get('/api/interviews/learn-plan/', handleLearnPlan);
+
+/**
+ * POST /api/interviews/learn-practice/questions（含常见误写别名 interview 单数、learn-practive）
+ */
+async function handleLearnPracticeQuestions(req, res) {
+  try {
+    const userId = String(req.body.userId || '').trim();
+    const roleId = String(req.body.roleId || 'java_backend').trim();
+    if (!userId) return res.status(400).json({ error: 'userId is required' });
+    const data = await learnPracticeLib.generateQuestions({ userId, roleId });
+    res.json(data);
+  } catch (err) {
+    console.error('[learn-practice/questions]', err);
+    res.status(500).json({ error: err.message || '生成题目失败' });
+  }
+}
+[
+  '/api/interviews/learn-practice/questions',
+  '/api/interview/learn-practice/questions',
+  '/api/interviews/learn-practive/questions',
+  '/api/interview/learn-practive/questions',
+].forEach((p) => app.post(p, handleLearnPracticeQuestions));
+
+async function handleLearnPracticeGrade(req, res) {
+  try {
+    const userId = String(req.body.userId || '').trim();
+    const roleId = String(req.body.roleId || 'java_backend').trim();
+    const questionIndex = Number(req.body.questionIndex);
+    const question = String(req.body.question || '');
+    const answer = String(req.body.answer || '');
+    if (!userId) return res.status(400).json({ error: 'userId is required' });
+    if (!question.trim() || !answer.trim()) {
+      return res.status(400).json({ error: 'question and answer are required' });
+    }
+    const data = await learnPracticeLib.gradeAnswer({
+      userId,
+      roleId,
+      questionIndex,
+      question,
+      answer,
+    });
+    res.json(data);
+  } catch (err) {
+    console.error('[learn-practice/grade]', err);
+    res.status(500).json({ error: err.message || '评分失败' });
+  }
+}
+[
+  '/api/interviews/learn-practice/grade',
+  '/api/interview/learn-practice/grade',
+  '/api/interviews/learn-practive/grade',
+  '/api/interview/learn-practive/grade',
+].forEach((p) => app.post(p, handleLearnPracticeGrade));
+
+async function handleLearnPracticeSummary(req, res) {
+  try {
+    const userId = String(req.body.userId || '').trim();
+    const roleId = String(req.body.roleId || 'java_backend').trim();
+    const rounds = req.body.rounds;
+    if (!userId) return res.status(400).json({ error: 'userId is required' });
+    const data = await learnPracticeLib.summarizePractice({ userId, roleId, rounds });
+    const doc = await LearnPracticeSession.create({
+      userId,
+      roleId: roleId === 'web_frontend' ? 'web_frontend' : 'java_backend',
+      overallScore: data.overallScore,
+      overallFeedback: data.overallFeedback,
+      rounds: Array.isArray(rounds) ? rounds : [],
+      completedAt: new Date(),
+    });
+    res.json({ ...data, sessionId: String(doc._id) });
+  } catch (err) {
+    console.error('[learn-practice/summary]', err);
+    res.status(500).json({ error: err.message || '总评失败' });
+  }
+}
+[
+  '/api/interviews/learn-practice/summary',
+  '/api/interview/learn-practice/summary',
+  '/api/interviews/learn-practive/summary',
+  '/api/interview/learn-practive/summary',
+].forEach((p) => app.post(p, handleLearnPracticeSummary));
+
+async function handleLearnPracticeHistory(req, res) {
+  try {
+    const userId = String(req.query.userId || '').trim();
+    if (!userId) return res.status(400).json({ error: 'userId is required' });
+    const page = Math.max(1, parseInt(String(req.query.page || '1'), 10) || 1);
+    const pageSize = Math.min(20, Math.max(1, parseInt(String(req.query.pageSize || '3'), 10) || 3));
+    const out = await learnPracticeLib.listHistory({ userId, page, pageSize });
+    res.json(out);
+  } catch (err) {
+    console.error('[learn-practice/history]', err);
+    res.status(500).json({ error: err.message || '加载历史失败' });
+  }
+}
+[
+  '/api/interviews/learn-practice/history',
+  '/api/interview/learn-practice/history',
+  '/api/interviews/learn-practive/history',
+  '/api/interview/learn-practive/history',
+].forEach((p) => app.get(p, handleLearnPracticeHistory));
+
+async function handleLearnPracticeSession(req, res) {
+  try {
+    const userId = String(req.query.userId || '').trim();
+    const id = String(req.params.id || '').trim();
+    if (!userId) return res.status(400).json({ error: 'userId is required' });
+    if (!id) return res.status(400).json({ error: 'id is required' });
+    const data = await learnPracticeLib.getSession({ userId, sessionId: id });
+    res.json(data);
+  } catch (err) {
+    console.error('[learn-practice/session]', err);
+    const status = err.message === 'Not found' ? 404 : 500;
+    res.status(status).json({ error: err.message || '加载失败' });
+  }
+}
+[
+  '/api/interviews/learn-practice/session/:id',
+  '/api/interview/learn-practice/session/:id',
+  '/api/interviews/learn-practive/session/:id',
+  '/api/interview/learn-practive/session/:id',
+].forEach((p) => app.get(p, handleLearnPracticeSession));
 
 // 初始化端点：POST /init-users - 手动初始化测试用户
 app.post('/init-users', async (req, res) => {
@@ -1119,6 +1298,14 @@ const knowledge = require('./lib/knowledge');
 const promptLoader = require('./lib/prompts');
 const aiContext = require('./lib/aiContext');
 const llm = require('./lib/llm');
+const asr = require('./lib/asr');
+const interviewReportLib = require('./lib/interview-report');
+const growthInsightLib = require('./lib/growth-insight');
+const multer = require('multer');
+const uploadInterviewVoice = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 32 * 1024 * 1024 },
+});
 
 /** GET /api/knowledge/stats — 知识库索引配置与当前文件数 */
 app.get('/api/knowledge/stats', async (req, res) => {
@@ -1167,15 +1354,19 @@ app.get('/api/ai/prompts/:name', async (req, res) => {
   }
 });
 
-/** POST /api/ai/debug-context — body: { userMessage, promptName?, ragLimit?, interviewCompleted? } 组装 system + RAG + userContent */
+/** POST /api/ai/debug-context — body: { userMessage, promptName?, ragLimit?, interviewCompleted?, roleId?, interviewPhase?, ragIntent? } 组装 system + RAG + userContent */
 app.post('/api/ai/debug-context', async (req, res) => {
   try {
-    const { userMessage, promptName, ragLimit, interviewCompleted } = req.body || {};
+    const { userMessage, promptName, ragLimit, interviewCompleted, roleId, interviewPhase, ragIntent } =
+      req.body || {};
     const ctx = await aiContext.buildInterviewContext({
       userMessage,
       promptName,
       ragLimit,
+      roleId,
       interviewCompleted: interviewCompleted === true || interviewCompleted === 'true',
+      interviewPhase: typeof interviewPhase === 'string' ? interviewPhase.trim() : undefined,
+      ragIntent: typeof ragIntent === 'string' ? ragIntent.trim() : undefined,
     });
     res.json(ctx);
   } catch (err) {
@@ -1198,134 +1389,15 @@ async function resolveInterviewFeedbackMode(uid, body) {
 }
 
 /**
- * POST /api/ai/chat — RAG + 多轮上下文 + 入库（可选）
- * body:
- * - 无 userId：单轮兼容（不写库）
- * - 有 userId：可带 conversationId 续写；不带则新建会话并返回 conversationId
- * - aiId：与 promptName 等价，默认 interview-coach
- * - feedbackMode：可选 per_turn | summary；登录用户以 MongoDB 用户偏好为准
+ * 面试流式回复（SSE），与 POST /api/ai/chat/stream 一致；body 为普通对象，亦可由语音接口转写后传入。
+ * @param {{ userTranscript?: string }} [opts] 语音接口时传入转写文本，随 done 返回供前端展示用户气泡
  */
-app.post('/api/ai/chat', async (req, res) => {
-  try {
-    const body = req.body || {};
-    const {
-      userMessage,
-      promptName,
-      aiId: bodyAiId,
-      ragLimit,
-      temperature,
-      userId: bodyUserId,
-      conversationId: bodyConvId,
-      roleId: bodyRoleId,
-      interviewCompleted,
-    } = body;
-
-    const msg = String(userMessage || '').trim();
-    const uid = String(bodyUserId || '').trim();
-    const aiId = String(bodyAiId || promptName || 'interview-coach').trim();
-    const roleIdMeta = String(bodyRoleId || 'java_backend').trim();
-    const feedbackMode = await resolveInterviewFeedbackMode(uid, body);
-    const completedFlag = interviewCompleted === true || interviewCompleted === 'true';
-
-    /** 无用户 id：保持旧行为（单轮） */
-    if (!uid) {
-      const ctx = await aiContext.buildInterviewContext({
-        userMessage: msg,
-        promptName: aiId,
-        ragLimit,
-        feedbackMode,
-        interviewCompleted: completedFlag,
-      });
-      const messages = [
-        { role: 'system', content: ctx.system },
-        { role: 'user', content: ctx.userContent },
-      ];
-      const out = await llm.chatCompletion({ messages, temperature });
-      return res.json({
-        reply: out.text,
-        hits: ctx.hits,
-        model: llm.getModel(),
-      });
-    }
-
-    let conversationId = null;
-    let history = [];
-
-    const convIdRaw = bodyConvId ? String(bodyConvId).trim() : '';
-
-    if (convIdRaw && mongoose.Types.ObjectId.isValid(convIdRaw)) {
-      const conv = await InterviewConversation.findOne({ _id: convIdRaw, userId: uid });
-      if (!conv) {
-        return res.status(404).json({ error: 'Conversation not found or access denied' });
-      }
-      conversationId = conv._id;
-      const turns = await InterviewTurn.find({ conversationId }).sort({ createdAt: 1 }).lean();
-      history = turns.map((t) => ({ role: t.role, content: t.content }));
-    } else {
-      const conv = await InterviewConversation.create({
-        userId: uid,
-        aiId,
-        roleId: roleIdMeta,
-        title: '模拟面试',
-      });
-      conversationId = conv._id;
-    }
-
-    const ctx = await aiContext.buildInterviewContextWithHistory({
-      userMessage: msg,
-      promptName: aiId,
-      aiId,
-      ragLimit,
-      history,
-      feedbackMode,
-      interviewCompleted: completedFlag,
-    });
-
-    const out = await llm.chatCompletion({ messages: ctx.messages, temperature });
-
-    await InterviewTurn.insertMany([
-      { conversationId, userId: uid, role: 'user', content: msg },
-      { conversationId, userId: uid, role: 'assistant', content: out.text },
-    ]);
-    const convUpdate = { updatedAt: new Date() };
-    if (completedFlag) {
-      convUpdate.completed = true;
-      convUpdate.completedAt = new Date();
-    }
-    await InterviewConversation.updateOne({ _id: conversationId }, { $set: convUpdate });
-
-    res.json({
-      reply: out.text,
-      hits: ctx.hits,
-      model: llm.getModel(),
-      conversationId: String(conversationId),
-      aiId,
-      completed: Boolean(completedFlag),
-    });
-  } catch (err) {
-    const status =
-      err.code === 'NO_API_KEY' || err.code === 'NO_MODEL' ? 400 : err.code === 'LLM_HTTP_ERROR' ? 502 : 500;
-    res.status(status).json({
-      error: err.message,
-      code: err.code || undefined,
-      raw: err.raw,
-    });
-  }
-});
-
-/**
- * POST /api/ai/chat/stream — 与 /api/ai/chat 相同 body，响应为 SSE（text/event-stream）
- * 事件：{ type:'delta', text } 正文片段；{ type:'thinking', text } 推理/思考过程（仅推理类模型在 SSE 中返回 reasoning_content 等时才有）；
- * 结束：{ type:'done', fullText, fullThinking?, conversationId?, hits?, model?, completed? }
- * 错误：{ type:'error', message, code? }
- */
-app.post('/api/ai/chat/stream', async (req, res) => {
+async function handleInterviewChatStream(res, body, opts) {
   const sseWrite = (obj) => {
     res.write(`data: ${JSON.stringify(obj)}\n\n`);
   };
 
   try {
-    const body = req.body || {};
     const {
       userMessage,
       promptName,
@@ -1336,7 +1408,9 @@ app.post('/api/ai/chat/stream', async (req, res) => {
       conversationId: bodyConvId,
       roleId: bodyRoleId,
       interviewCompleted,
-    } = body;
+      interviewPhase: bodyInterviewPhase,
+      ragIntent: bodyRagIntent,
+    } = body || {};
 
     const msg = String(userMessage || '').trim();
     const uid = String(bodyUserId || '').trim();
@@ -1344,6 +1418,14 @@ app.post('/api/ai/chat/stream', async (req, res) => {
     const roleIdMeta = String(bodyRoleId || 'java_backend').trim();
     const feedbackMode = await resolveInterviewFeedbackMode(uid, body);
     const completedFlag = interviewCompleted === true || interviewCompleted === 'true';
+    const phaseTrim =
+      bodyInterviewPhase != null && String(bodyInterviewPhase).trim() !== ''
+        ? String(bodyInterviewPhase).trim()
+        : undefined;
+    const ragIntentTrim =
+      bodyRagIntent != null && String(bodyRagIntent).trim() !== ''
+        ? String(bodyRagIntent).trim()
+        : undefined;
 
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
@@ -1356,9 +1438,13 @@ app.post('/api/ai/chat/stream', async (req, res) => {
       const ctx = await aiContext.buildInterviewContext({
         userMessage: msg,
         promptName: aiId,
+        aiId,
+        roleId: roleIdMeta,
         ragLimit,
         feedbackMode,
         interviewCompleted: completedFlag,
+        interviewPhase: phaseTrim,
+        ragIntent: ragIntentTrim,
       });
       const messages = [
         { role: 'system', content: ctx.system },
@@ -1381,8 +1467,10 @@ app.post('/api/ai/chat/stream', async (req, res) => {
         fullThinking: fullThinking.trim() || undefined,
         conversationId: null,
         hits: ctx.hits,
-        model: llm.getModel(),
+        ragIntent: ctx.ragIntent,
+        model: llm.getInterviewChatModel(),
         completed: Boolean(completedFlag),
+        ...(opts?.userTranscript ? { userTranscript: opts.userTranscript } : {}),
       });
       return res.end();
     }
@@ -1415,10 +1503,13 @@ app.post('/api/ai/chat/stream', async (req, res) => {
       userMessage: msg,
       promptName: aiId,
       aiId,
+      roleId: roleIdMeta,
       ragLimit,
       history,
       feedbackMode,
       interviewCompleted: completedFlag,
+      interviewPhase: phaseTrim,
+      ragIntent: ragIntentTrim,
     });
 
     let full = '';
@@ -1456,9 +1547,11 @@ app.post('/api/ai/chat/stream', async (req, res) => {
       fullThinking: fullThinking.trim() || undefined,
       conversationId: String(conversationId),
       hits: ctx.hits,
-      model: llm.getModel(),
+      ragIntent: ctx.ragIntent,
+      model: llm.getInterviewChatModel(),
       aiId,
       completed: Boolean(completedFlag),
+      ...(opts?.userTranscript ? { userTranscript: opts.userTranscript } : {}),
     });
     return res.end();
   } catch (err) {
@@ -1481,6 +1574,231 @@ app.post('/api/ai/chat/stream', async (req, res) => {
     });
     return res.end();
   }
+}
+
+/**
+ * POST /api/ai/chat — RAG + 多轮上下文 + 入库（可选）
+ * body:
+ * - 无 userId：单轮兼容（不写库）
+ * - 有 userId：可带 conversationId 续写；不带则新建会话并返回 conversationId
+ * - aiId：与 promptName 等价，默认 interview-coach
+ * - feedbackMode：可选 per_turn | summary；登录用户以 MongoDB 用户偏好为准
+ */
+app.post('/api/ai/chat', async (req, res) => {
+  try {
+    const body = req.body || {};
+    const {
+      userMessage,
+      promptName,
+      aiId: bodyAiId,
+      ragLimit,
+      temperature,
+      userId: bodyUserId,
+      conversationId: bodyConvId,
+      roleId: bodyRoleId,
+      interviewCompleted,
+      interviewPhase: bodyInterviewPhase,
+      ragIntent: bodyRagIntentChat,
+    } = body;
+
+    const msg = String(userMessage || '').trim();
+    const uid = String(bodyUserId || '').trim();
+    const aiId = String(bodyAiId || promptName || 'interview-coach').trim();
+    const roleIdMeta = String(bodyRoleId || 'java_backend').trim();
+    const feedbackMode = await resolveInterviewFeedbackMode(uid, body);
+    const completedFlag = interviewCompleted === true || interviewCompleted === 'true';
+    const phaseTrim =
+      bodyInterviewPhase != null && String(bodyInterviewPhase).trim() !== ''
+        ? String(bodyInterviewPhase).trim()
+        : undefined;
+    const ragIntentTrim =
+      bodyRagIntentChat != null && String(bodyRagIntentChat).trim() !== ''
+        ? String(bodyRagIntentChat).trim()
+        : undefined;
+
+    /** 无用户 id：保持旧行为（单轮） */
+    if (!uid) {
+      const ctx = await aiContext.buildInterviewContext({
+        userMessage: msg,
+        promptName: aiId,
+        aiId,
+        roleId: roleIdMeta,
+        ragLimit,
+        feedbackMode,
+        interviewCompleted: completedFlag,
+        interviewPhase: phaseTrim,
+        ragIntent: ragIntentTrim,
+      });
+      const messages = [
+        { role: 'system', content: ctx.system },
+        { role: 'user', content: ctx.userContent },
+      ];
+      const out = await llm.chatCompletion({ messages, temperature });
+      return res.json({
+        reply: out.text,
+        hits: ctx.hits,
+        ragIntent: ctx.ragIntent,
+        model: llm.getInterviewChatModel(),
+      });
+    }
+
+    let conversationId = null;
+    let history = [];
+
+    const convIdRaw = bodyConvId ? String(bodyConvId).trim() : '';
+
+    if (convIdRaw && mongoose.Types.ObjectId.isValid(convIdRaw)) {
+      const conv = await InterviewConversation.findOne({ _id: convIdRaw, userId: uid });
+      if (!conv) {
+        return res.status(404).json({ error: 'Conversation not found or access denied' });
+      }
+      conversationId = conv._id;
+      const turns = await InterviewTurn.find({ conversationId }).sort({ createdAt: 1 }).lean();
+      history = turns.map((t) => ({ role: t.role, content: t.content }));
+    } else {
+      const conv = await InterviewConversation.create({
+        userId: uid,
+        aiId,
+        roleId: roleIdMeta,
+        title: '模拟面试',
+      });
+      conversationId = conv._id;
+    }
+
+    const ctx = await aiContext.buildInterviewContextWithHistory({
+      userMessage: msg,
+      promptName: aiId,
+      aiId,
+      roleId: roleIdMeta,
+      ragLimit,
+      history,
+      feedbackMode,
+      interviewCompleted: completedFlag,
+      interviewPhase: phaseTrim,
+      ragIntent: ragIntentTrim,
+    });
+
+    const out = await llm.chatCompletion({ messages: ctx.messages, temperature });
+
+    await InterviewTurn.insertMany([
+      { conversationId, userId: uid, role: 'user', content: msg },
+      { conversationId, userId: uid, role: 'assistant', content: out.text },
+    ]);
+    const convUpdate = { updatedAt: new Date() };
+    if (completedFlag) {
+      convUpdate.completed = true;
+      convUpdate.completedAt = new Date();
+    }
+    await InterviewConversation.updateOne({ _id: conversationId }, { $set: convUpdate });
+
+    res.json({
+      reply: out.text,
+      hits: ctx.hits,
+      ragIntent: ctx.ragIntent,
+      model: llm.getInterviewChatModel(),
+      conversationId: String(conversationId),
+      aiId,
+      completed: Boolean(completedFlag),
+    });
+  } catch (err) {
+    const status =
+      err.code === 'NO_API_KEY' || err.code === 'NO_MODEL' ? 400 : err.code === 'LLM_HTTP_ERROR' ? 502 : 500;
+    res.status(status).json({
+      error: err.message,
+      code: err.code || undefined,
+      raw: err.raw,
+    });
+  }
+});
+
+/**
+ * POST /api/ai/chat/stream — 与 /api/ai/chat 相同 body，响应为 SSE（text/event-stream）
+ * 事件：{ type:'delta', text } 正文片段；{ type:'thinking', text } 推理/思考过程（仅推理类模型在 SSE 中返回 reasoning_content 等时才有）；
+ * 结束：{ type:'done', fullText, fullThinking?, conversationId?, hits?, ragIntent?, model?, completed? }
+ * 错误：{ type:'error', message, code? }
+ */
+app.post('/api/ai/chat/stream', async (req, res) => {
+  return handleInterviewChatStream(res, req.body || {});
+});
+
+/**
+ * POST /api/ai/interview/voice-stream — multipart：字段 audio（录音文件）+ 与 /api/ai/chat/stream 相同的表单字段
+ * 流程：qwen3-asr-flash-filetrans（或回退 qwen3-asr-flash）→ 转写文本 → 同 stream 入库与流式回复
+ * 别名：POST /api/ai/voice-stream（路径更短，行为相同）
+ */
+async function handleInterviewVoiceStream(req, res) {
+  try {
+    if (!req.file || !req.file.buffer) {
+      return res.status(400).json({ error: '缺少 audio 文件（multipart 字段名 audio）' });
+    }
+    if (req.file.buffer.length === 0) {
+      return res.status(400).json({
+        error: '录音文件为空，请长按麦克风稍久再松手后再试',
+        code: 'EMPTY_AUDIO',
+      });
+    }
+    const { text } = await asr.transcribe(req.file.buffer, req.file.mimetype, req.file.originalname);
+    const b = req.body || {};
+    const cid = b.conversationId != null ? String(b.conversationId).trim() : '';
+    const body = {
+      userMessage: text,
+      userId: b.userId != null ? String(b.userId).trim() : '',
+      conversationId: cid || undefined,
+      roleId: b.roleId != null ? String(b.roleId).trim() : 'java_backend',
+      aiId: b.aiId != null ? String(b.aiId).trim() : 'interview-coach',
+      ragLimit: b.ragLimit != null ? Number(b.ragLimit) : 8,
+      temperature: b.temperature != null ? Number(b.temperature) : undefined,
+      interviewCompleted: b.interviewCompleted,
+      feedbackMode: b.feedbackMode,
+      interviewPhase: b.interviewPhase != null ? String(b.interviewPhase).trim() : undefined,
+      ragIntent: b.ragIntent != null ? String(b.ragIntent).trim() : undefined,
+    };
+    return handleInterviewChatStream(res, body, { userTranscript: text });
+  } catch (err) {
+    console.error('[voice-stream]', err);
+    const code = err.code;
+    const isClient =
+      code === 'ASR_EMPTY_AUDIO' || code === 'ASR_EMPTY' || code === 'EMPTY_AUDIO';
+    const status = isClient ? 400 : 500;
+    return res.status(status).json({
+      error: err.message || '语音识别失败',
+      code: code || undefined,
+    });
+  }
+}
+
+app.post('/api/ai/interview/voice-stream', uploadInterviewVoice.single('audio'), handleInterviewVoiceStream);
+app.post('/api/ai/voice-stream', uploadInterviewVoice.single('audio'), handleInterviewVoiceStream);
+/** 常见拼写错误 interivew，与 interview 路由行为相同，避免客户端误写导致 404 */
+app.post('/api/ai/interivew/voice-stream', uploadInterviewVoice.single('audio'), handleInterviewVoiceStream);
+
+/** 探测语音接口是否已部署：浏览器/ curl GET 应返回 JSON；若 404 说明进程未加载新路由，请重启 node */
+app.get('/api/ai/interview/voice-stream', (req, res) => {
+  res.json({
+    ok: true,
+    post: 'POST multipart/form-data，字段名 audio，另附 userId、conversationId、roleId 等',
+    alias: 'POST /api/ai/voice-stream',
+    typoAlias: 'POST /api/ai/interivew/voice-stream',
+  });
+});
+
+/**
+ * GET /api/interviews/growth-insight?userId=&roleId=java_backend|web_frontend&refresh=1
+ * 近 5 次得分走势、最新/平均综合分、四维度拆分与重点提升建议。
+ * 未带 refresh 时使用用户文档中缓存的大模型文案；带 refresh=1 时重新调用大模型并更新缓存。
+ */
+app.get('/api/interviews/growth-insight', async (req, res) => {
+  try {
+    const userId = String(req.query.userId || '').trim();
+    const roleId = String(req.query.roleId || 'java_backend').trim();
+    if (!userId) return res.status(400).json({ error: 'userId is required' });
+    const refresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    const data = await growthInsightLib.getGrowthInsight({ userId, roleId, refresh });
+    res.json(data);
+  } catch (err) {
+    console.error('[growth-insight]', err);
+    res.status(500).json({ error: err.message || '成长分析失败' });
+  }
 });
 
 /** GET /api/interviews/conversations?userId= — 用户的面试会话列表 */
@@ -1495,6 +1813,12 @@ app.get('/api/interviews/conversations', async (req, res) => {
     const conversations = await Promise.all(
       list.map(async (c) => {
         const messageCount = await InterviewTurn.countDocuments({ conversationId: c._id });
+        const report = c.interviewReport && typeof c.interviewReport === 'object' ? c.interviewReport : null;
+        const fromReport =
+          report && typeof report.overallScore === 'number' && !Number.isNaN(report.overallScore)
+            ? report.overallScore
+            : null;
+        const rawScore = typeof c.score === 'number' && !Number.isNaN(c.score) ? c.score : null;
         return {
           id: String(c._id),
           userId: c.userId,
@@ -1506,6 +1830,8 @@ app.get('/api/interviews/conversations', async (req, res) => {
           createdAt: c.createdAt,
           updatedAt: c.updatedAt,
           messageCount,
+          score: rawScore != null ? rawScore : fromReport,
+          weaknesses: c.weaknesses && String(c.weaknesses).trim() ? String(c.weaknesses).trim() : null,
         };
       }),
     );
@@ -1544,16 +1870,98 @@ app.get('/api/interviews/conversations/:id/messages', async (req, res) => {
   }
 });
 
+const INTERVIEW_ROLE_NAMES = {
+  java_backend: 'Java 后端工程师',
+  web_frontend: 'Web 前端工程师',
+};
+
+function formatInterviewReportHttp(convDoc, report) {
+  const rid = convDoc.roleId === 'web_frontend' ? 'web_frontend' : 'java_backend';
+  return {
+    conversationId: String(convDoc._id),
+    roleId: rid,
+    roleName: INTERVIEW_ROLE_NAMES[rid] || rid,
+    completed: Boolean(convDoc.completed),
+    overallScore: report.overallScore,
+    overallSummary: report.overallSummary,
+    dimensions: report.dimensions,
+    suggestions: report.suggestions,
+    generatedAt: report.generatedAt || null,
+  };
+}
+
+/**
+ * GET /api/interviews/conversations/:id/report?userId=&refresh=1
+ * 多维度评分报告：优先读缓存 interviewReport；refresh=1 或未缓存时调用大模型生成并落库。
+ */
+app.get('/api/interviews/conversations/:id/report', async (req, res) => {
+  try {
+    const userId = String(req.query.userId || '').trim();
+    const refresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    const id = req.params.id;
+    if (!userId) return res.status(400).json({ error: 'userId is required' });
+    if (!mongoose.Types.ObjectId.isValid(id)) return res.status(400).json({ error: 'Invalid conversation id' });
+
+    const conv = await InterviewConversation.findOne({ _id: id, userId });
+    if (!conv) return res.status(404).json({ error: 'Not found' });
+    if (!conv.completed) {
+      return res.status(400).json({ error: '面试未完成，暂无法生成报告', code: 'NOT_COMPLETED' });
+    }
+
+    const cached = conv.interviewReport && typeof conv.interviewReport === 'object' ? conv.interviewReport : null;
+    const hasDims = cached && Array.isArray(cached.dimensions) && cached.dimensions.length >= 1;
+    if (hasDims && !refresh) {
+      return res.json(formatInterviewReportHttp(conv, cached));
+    }
+
+    const turns = await InterviewTurn.find({ conversationId: conv._id }).sort({ createdAt: 1 }).lean();
+    const messages = turns.map((t) => ({ role: t.role, content: t.content }));
+
+    const payload = await interviewReportLib.generateInterviewReportPayload({
+      roleId: conv.roleId || 'java_backend',
+      messages,
+      existingScore: typeof conv.score === 'number' && !Number.isNaN(conv.score) ? conv.score : null,
+      weaknesses: conv.weaknesses ? String(conv.weaknesses) : '',
+    });
+
+    const sorted = [...payload.dimensions].sort((a, b) => a.score - b.score);
+    const weakest = sorted[0];
+    const weaknessesLine = weakest
+      ? `${weakest.label}：${String(weakest.feedback).slice(0, 200)}`
+      : String(payload.overallSummary).slice(0, 300);
+
+    await InterviewConversation.updateOne(
+      { _id: conv._id },
+      {
+        $set: {
+          interviewReport: payload,
+          score: payload.overallScore,
+          weaknesses: weaknessesLine.slice(0, 500),
+          updatedAt: new Date(),
+        },
+      },
+    );
+
+    return res.json(formatInterviewReportHttp(conv, payload));
+  } catch (err) {
+    console.error('[interview-report]', err);
+    res.status(500).json({ error: err.message || '报告生成失败' });
+  }
+});
+
 /** GET /api/ai/llm-config — 是否已配置模型（不返回密钥） */
 app.get('/api/ai/llm-config', (req, res) => {
   const hasKey = Boolean(llm.getApiKey());
-  const model = llm.getModel();
+  const modelGeneral = llm.getModel();
+  const modelInterview = llm.getInterviewChatModel();
   res.json({
     hasApiKey: hasKey,
-    hasModel: Boolean(model),
+    hasModel: Boolean(modelGeneral),
+    interviewModel: modelInterview,
+    hasInterviewChatModel: Boolean(modelInterview),
     baseUrl: llm.getBaseUrl(),
-    model: model || null,
-    ready: hasKey && Boolean(model),
+    model: modelGeneral || null,
+    ready: hasKey && Boolean(modelInterview),
   });
 });
 // ==================== 结束 AI / 知识库 API ====================
@@ -1617,5 +2025,7 @@ server.listen(port, '0.0.0.0', () => {
   console.log(`Server is running on http://localhost:${port}`);
   console.log(`Server is accessible from network at http://<your-ip>:${port}`);
   console.log('Socket.IO is ready for real-time chat!');
+  console.log('[routes] GET /api/interviews/learn-plan (个性化提升)');
+  console.log('[routes] POST /api/interviews/learn-practice/questions|grade|summary (岗位练习)');
 });
 

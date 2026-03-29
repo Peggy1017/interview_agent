@@ -1,23 +1,40 @@
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
-import { Image } from 'expo-image';
 import React, { useMemo, useState } from 'react';
-import { Alert, Pressable, StyleSheet, TextInput, useWindowDimensions, View } from 'react-native';
+import {
+  Alert,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  TextInput,
+  useWindowDimensions,
+  View,
+} from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { TiltHeroImage } from '@/components/auth/tilt-hero-image';
 import { AppHeader } from '@/components/app/app-header';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { getApiBaseUrl } from '@/constants/api';
 import { UI } from '@/constants/theme';
 import { loginWithPassword } from '@/lib/api/auth';
+import { prefetchUserProfile } from '@/lib/api/user-profile';
 import { cacheProfileFromServer, saveUsername } from '@/lib/auth/session';
+import { prefetchInsightCaches } from '@/lib/insight-prefetch';
 import { useRouter } from 'expo-router';
+
+/** 奶油色背景 */
+const CREAM_BG = '#FFF8F0';
+const INPUT_BG = '#FFFFFF';
 
 /** 用户名：字母数字下划线，2–32 位 */
 function isValidUsername(v: string) {
   const s = v.trim();
   return /^[a-zA-Z0-9_]{2,32}$/.test(s);
 }
+
+const BRAND_TITLE = '面面小智';
+const SLOGAN = 'AI 陪你练，面试更从容。';
 
 export default function LoginScreen() {
   const router = useRouter();
@@ -32,9 +49,8 @@ export default function LoginScreen() {
   const [focusUser, setFocusUser] = useState(false);
   const [focusPwd, setFocusPwd] = useState(false);
 
-  const primary = '#1677FF';
+  const primary = '#6EB0F8';
   const border = '#E5E7EB';
-  const bg = '#FFFFFF';
   const mutedText = '#94A3B8';
 
   const canLogin = useMemo(
@@ -43,20 +59,16 @@ export default function LoginScreen() {
   );
 
   return (
-    <ThemedView style={[styles.container, { backgroundColor: bg }]}>
+    <ThemedView style={[styles.container, { backgroundColor: CREAM_BG }]}>
       <SafeAreaView style={styles.container} edges={['top']}>
-        <AppHeader title="登录" leading="none" />
+        <AppHeader title={BRAND_TITLE} leading="none" />
 
-        <View style={styles.body}>
+        <ScrollView
+          keyboardShouldPersistTaps="handled"
+          contentContainerStyle={styles.scrollContent}
+          showsVerticalScrollIndicator={false}>
           <View style={styles.form}>
-            <View style={[styles.heroImageWrap, { width: heroSize, height: heroSize, borderRadius: heroSize / 2 }]}>
-              <Image
-                source={require('@/logo/agent_wisdom.png')}
-                style={styles.heroImage}
-                contentFit="cover"
-                transition={120}
-              />
-            </View>
+            <TiltHeroImage size={heroSize} source={require('@/logo/agent_wisdom.png')} />
 
             <TextInput
               value={username}
@@ -73,7 +85,7 @@ export default function LoginScreen() {
                 {
                   borderColor: focusUser ? primary : border,
                   color: focusUser ? primary : '#0F172A',
-                  backgroundColor: bg,
+                  backgroundColor: INPUT_BG,
                 },
               ]}
             />
@@ -95,7 +107,7 @@ export default function LoginScreen() {
                   {
                     borderColor: focusPwd ? primary : border,
                     color: focusPwd ? primary : '#0F172A',
-                    backgroundColor: bg,
+                    backgroundColor: INPUT_BG,
                   },
                 ]}
               />
@@ -120,13 +132,17 @@ export default function LoginScreen() {
                       motto: r.motto,
                       currentTheme: r.currentTheme,
                     });
+                    void prefetchUserProfile(r.username);
+                    prefetchInsightCaches(r.username);
                   } catch (e: any) {
                     Alert.alert('登录失败', e?.message ?? '请检查网络与账号密码');
                     return;
                   }
                 } else {
                   try {
-                    await saveUsername(username.trim());
+                    const u = username.trim();
+                    await saveUsername(u);
+                    prefetchInsightCaches(u);
                   } catch {
                     /* ignore storage errors */
                   }
@@ -170,7 +186,11 @@ export default function LoginScreen() {
               </ThemedText>
             </Pressable>
           </View>
-        </View>
+
+          <View style={styles.sloganBlock}>
+            <ThemedText style={styles.slogan}>{SLOGAN}</ThemedText>
+          </View>
+        </ScrollView>
       </SafeAreaView>
     </ThemedView>
   );
@@ -178,17 +198,26 @@ export default function LoginScreen() {
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
-  body: { flex: 1, paddingHorizontal: 16, paddingTop: 8 },
-  form: { gap: 12, paddingTop: 6 },
-  heroImageWrap: {
-    alignSelf: 'center',
-    overflow: 'hidden',
-    marginBottom: 12,
-    backgroundColor: '#F1F5F9',
+  scrollContent: {
+    flexGrow: 1,
+    paddingHorizontal: 16,
+    paddingTop: 8,
+    paddingBottom: 28,
   },
-  heroImage: {
-    width: '100%',
-    height: '100%',
+  form: { gap: 12, paddingTop: 6 },
+  sloganBlock: {
+    flexGrow: 1,
+    justifyContent: 'flex-end',
+    paddingTop: 32,
+    paddingBottom: 8,
+    minHeight: 72,
+  },
+  slogan: {
+    textAlign: 'center',
+    fontSize: 15,
+    lineHeight: 22,
+    color: '#78716C',
+    letterSpacing: 0.5,
   },
   input: {
     height: 48,

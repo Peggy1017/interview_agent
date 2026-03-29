@@ -1,7 +1,7 @@
 import { Image } from 'expo-image';
 import React from 'react';
 import { Modal, Pressable, StyleSheet, View } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ThemedText } from '@/components/themed-text';
 import { IconSymbol } from '@/components/ui/icon-symbol';
@@ -15,18 +15,52 @@ export type DrawerItem = {
   onPress: () => void;
 };
 
-export function AppDrawer(props: { open: boolean; onClose: () => void; title?: string; subtitle?: string; items: DrawerItem[] }) {
-  const bg = useThemeColor({}, 'background');
-  const border = useThemeColor({}, 'cardBorder');
+export type DrawerSection = {
+  title: string;
+  items: DrawerItem[];
+};
+
+/** 与首页一致的奶油色侧边栏背景 */
+const DRAWER_BG = '#FFF8F0';
+const DRAWER_BORDER = '#E8DFD6';
+
+const TITLE_STYLE = { fontSize: 28, lineHeight: 34, fontWeight: '700' as const };
+
+export function AppDrawer(props: {
+  open: boolean;
+  onClose: () => void;
+  title?: string;
+  sections: DrawerSection[];
+}) {
+  const insets = useSafeAreaInsets();
   const tint = useThemeColor({}, 'tint');
   const text = useThemeColor({}, 'text');
-  const icon = useThemeColor({}, 'icon');
+
+  const renderItem = (it: DrawerItem) => (
+    <Pressable
+      key={it.key}
+      onPress={it.onPress}
+      style={({ pressed }) => [
+        styles.item,
+        { backgroundColor: pressed ? 'rgba(0,0,0,0.06)' : 'transparent' },
+      ]}>
+      <IconSymbol name={it.icon} size={18} color={text} />
+      <ThemedText style={styles.itemText}>{it.label}</ThemedText>
+    </Pressable>
+  );
 
   return (
     <Modal visible={props.open} transparent animationType="fade" onRequestClose={props.onClose}>
       <Pressable style={styles.overlay} onPress={props.onClose}>
-        <Pressable style={[styles.drawer, { backgroundColor: bg, borderColor: border }]} onPress={() => {}}>
-          <SafeAreaView edges={['top', 'bottom']} style={styles.safe}>
+        <Pressable style={[styles.drawer, { backgroundColor: DRAWER_BG, borderColor: DRAWER_BORDER }]} onPress={() => {}}>
+          <View
+            style={[
+              styles.safe,
+              {
+                paddingTop: insets.top + 28,
+                paddingBottom: Math.max(insets.bottom, 14),
+              },
+            ]}>
             <View style={styles.brandRow}>
               <View style={[styles.avatarWrap, { borderColor: tint }]}>
                 <Image
@@ -36,29 +70,22 @@ export function AppDrawer(props: { open: boolean; onClose: () => void; title?: s
                   transition={120}
                 />
               </View>
-              <View style={{ flex: 1 }}>
-                <ThemedText type="defaultSemiBold">{props.title ?? '面面小智'}</ThemedText>
-                {props.subtitle ? <ThemedText style={{ color: icon, marginTop: 2 }}>{props.subtitle}</ThemedText> : null}
+              <View style={{ flex: 1, justifyContent: 'center' }}>
+                <ThemedText style={TITLE_STYLE}>{props.title ?? '面面小智'}</ThemedText>
               </View>
             </View>
 
-            <View style={[styles.divider, { backgroundColor: border }]} />
+            <View style={[styles.divider, { backgroundColor: DRAWER_BORDER }]} />
 
-            <View style={{ gap: 6 }}>
-              {props.items.map((it) => (
-                <Pressable
-                  key={it.key}
-                  onPress={it.onPress}
-                  style={({ pressed }) => [
-                    styles.item,
-                    { backgroundColor: pressed ? 'rgba(0,0,0,0.05)' : 'transparent' },
-                  ]}>
-                  <IconSymbol name={it.icon} size={18} color={text} />
-                  <ThemedText style={styles.itemText}>{it.label}</ThemedText>
-                </Pressable>
+            <View style={styles.sectionsWrap}>
+              {props.sections.map((section) => (
+                <View key={section.title} style={styles.sectionBlock}>
+                  <ThemedText style={styles.sectionLabel}>{section.title}</ThemedText>
+                  <View style={styles.itemList}>{section.items.map(renderItem)}</View>
+                </View>
               ))}
             </View>
-          </SafeAreaView>
+          </View>
         </Pressable>
       </Pressable>
     </Modal>
@@ -81,20 +108,18 @@ const styles = StyleSheet.create({
   safe: {
     flex: 1,
     paddingHorizontal: 16,
-    paddingTop: 10,
-    paddingBottom: 14,
-    gap: 10,
+    gap: 12,
   },
   brandRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
-    paddingVertical: 8,
+    paddingBottom: 4,
   },
   avatarWrap: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
+    width: 48,
+    height: 48,
+    borderRadius: 24,
     borderWidth: 1,
     overflow: 'hidden',
     backgroundColor: 'rgba(22,119,255,0.08)',
@@ -103,7 +128,17 @@ const styles = StyleSheet.create({
     width: '100%',
     height: '100%',
   },
-  divider: { height: 1, width: '100%' },
+  divider: { height: StyleSheet.hairlineWidth, width: '100%', marginTop: 4 },
+  sectionsWrap: { gap: 18 },
+  sectionBlock: { gap: 6 },
+  sectionLabel: {
+    fontSize: 12,
+    fontWeight: '600',
+    letterSpacing: 0.3,
+    color: '#94a3b8',
+    paddingHorizontal: 10,
+  },
+  itemList: { gap: 4 },
   item: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -114,4 +149,3 @@ const styles = StyleSheet.create({
   },
   itemText: { fontSize: 16, fontWeight: '600' },
 });
-

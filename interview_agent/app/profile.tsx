@@ -24,7 +24,12 @@ import { Card, CardBody, CardHeader } from '@/components/ui/card';
 import { getApiBaseUrl } from '@/constants/api';
 import { Colors, UI } from '@/constants/theme';
 import { changePasswordRemote } from '@/lib/api/auth';
-import { fetchUserProfile, patchUserProfile, type ServerUserProfile } from '@/lib/api/user-profile';
+import {
+  fetchUserProfile,
+  patchUserProfile,
+  renameUsername,
+  serverProfileToCacheFields,
+} from '@/lib/api/user-profile';
 import {
   cacheProfileFromServer,
   getAvatarUrl,
@@ -34,26 +39,25 @@ import {
   getTargetRoleId,
   getUsername,
   logoutLocal,
+  saveEmail,
   saveInterviewPrefs,
   saveMottoLocal,
   saveTargetRoleId,
   type InterviewPrefs,
 } from '@/lib/auth/session';
-import { ROLES, type RoleId } from '@/lib/content/roles';
+import { sortRolesByPreference, type RoleId } from '@/lib/content/roles';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 
 const ROUND_OPTIONS = [5, 8, 10, 12, 15] as const;
 
-function cacheFieldsFromServer(p: ServerUserProfile) {
-  return {
-    username: p.username,
-    email: p.email,
-    targetRoleId: p.targetRoleId,
-    interviewPrefs: p.interviewPrefs,
-    avatar: p.avatar,
-    motto: p.motto,
-    currentTheme: p.currentTheme,
-  };
+const CREAM_BG = '#FFF8F0';
+const CARD_CREAM = '#FFFBF5';
+
+function validUsername(v: string) {
+  return /^[a-zA-Z0-9_]{2,32}$/.test(v.trim());
+}
+function validEmail(v: string) {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v.trim());
 }
 
 export default function ProfileScreen() {
@@ -74,7 +78,6 @@ export default function ProfileScreen() {
   const [profileHint, setProfileHint] = useState<string | null>(null);
   /** 与 MongoDB User 对齐的展示字段 */
   const [motto, setMotto] = useState('');
-  const [mottoBusy, setMottoBusy] = useState(false);
   const [avatarUploading, setAvatarUploading] = useState(false);
 
   const [pwdOpen, setPwdOpen] = useState(false);
@@ -83,6 +86,10 @@ export default function ProfileScreen() {
   const [pwdNew2, setPwdNew2] = useState('');
   const [pwdBusy, setPwdBusy] = useState(false);
   const initialLoad = useRef(true);
+
+  const [editKind, setEditKind] = useState<null | 'username' | 'email' | 'motto'>(null);
+  const [editDraft, setEditDraft] = useState('');
+  const [fieldBusy, setFieldBusy] = useState(false);
 
   const loadLocalFallback = useCallback(async (u: string) => {
     const e = (await getEmail())?.trim() ?? '';
@@ -110,33 +117,36 @@ export default function ProfileScreen() {
       return;
     }
 
-    if (apiBase) {
-      try {
-        const p = await fetchUserProfile(u);
-        await cacheProfileFromServer(cacheFieldsFromServer(p));
-        setUsername(p.username);
-        setEmail(p.email);
-        setTargetRoleId(p.targetRoleId);
-        setPrefs(p.interviewPrefs);
-        setAvatarUri(p.avatar);
-        setMotto(p.motto?.trim() ?? '');
-      } catch (e: any) {
-        const msg = String(e?.message ?? '');
-        const is404 = msg.includes('404') || /not\s*found/i.test(msg);
-        setProfileHint(
-          is404
-            ? `服务器找不到用户「${u}」（HTTP 404）。常见原因：① 曾在未配置后端时仅用本机登录，数据库里尚无该账号——请到「注册」用同一用户名注册，或换已注册账号登录；② 用户名与库里不一致（区分大小写）。当前已显示本机缓存。`
-            : msg
-              ? `无法从服务器加载资料：${msg}，已显示本地缓存。`
-              : '无法从服务器加载资料，已显示本地缓存。'
-        );
-        await loadLocalFallback(u);
-      }
-    } else {
+    /** 先读 AsyncStorage，尽快结束 loading，避免等网络才出现内容 */
+    await loadLocalFallback(u);
+    setLoading(false);
+
+    if (!apiBase) {
       setProfileHint('未配置 EXPO_PUBLIC_API_BASE_URL，资料仅保存在本机。');
+      return;
+    }
+
+    try {
+      const p = await fetchUserProfile(u);
+      await cacheProfileFromServer(serverProfileToCacheFields(p));
+      setUsername(p.username);
+      setEmail(p.email);
+      setTargetRoleId(p.targetRoleId);
+      setPrefs(p.interviewPrefs);
+      setAvatarUri(p.avatar);
+      setMotto(p.motto?.trim() ?? '');
+    } catch (e: any) {
+      const msg = String(e?.message ?? '');
+      const is404 = msg.includes('404') || /not\s*found/i.test(msg);
+      setProfileHint(
+        is404
+          ? `服务器找不到用户「${u}」（HTTP 404）。常见原因：① 曾在未配置后端时仅用本机登录，数据库里尚无该账号——请到「注册」用同一用户名注册，或换已注册账号登录；② 用户名与库里不一致（区分大小写）。当前已显示本机缓存。`
+          : msg
+            ? `无法从服务器加载资料：${msg}，已显示本地缓存。`
+            : '无法从服务器加载资料，已显示本地缓存。',
+      );
       await loadLocalFallback(u);
     }
-    setLoading(false);
   }, [apiBase, loadLocalFallback]);
 
   useFocusEffect(
@@ -166,7 +176,7 @@ export default function ProfileScreen() {
     if (apiBase && user) {
       try {
         const updated = await patchUserProfile(user, { interviewPrefs: next });
-        await cacheProfileFromServer(cacheFieldsFromServer(updated));
+        await cacheProfileFromServer(serverProfileToCacheFields(updated));
         setAvatarUri(updated.avatar);
         setMotto(updated.motto?.trim() ?? '');
       } catch (e: any) {
@@ -184,7 +194,7 @@ export default function ProfileScreen() {
     if (apiBase && user) {
       try {
         const updated = await patchUserProfile(user, { targetRoleId: rid });
-        await cacheProfileFromServer(cacheFieldsFromServer(updated));
+        await cacheProfileFromServer(serverProfileToCacheFields(updated));
         setAvatarUri(updated.avatar);
         setMotto(updated.motto?.trim() ?? '');
       } catch (e: any) {
@@ -196,22 +206,21 @@ export default function ProfileScreen() {
     }
   };
 
-  const persistMotto = async (next: string) => {
+  const persistMotto = async (next: string): Promise<boolean> => {
     const user = (await getUsername())?.trim();
     if (!apiBase || !user) {
       setMotto(next);
       await saveMottoLocal(next.trim() ? next : null);
-      return;
+      return true;
     }
-    setMottoBusy(true);
     try {
       const updated = await patchUserProfile(user, { motto: next.trim() ? next.trim() : null });
-      await cacheProfileFromServer(cacheFieldsFromServer(updated));
+      await cacheProfileFromServer(serverProfileToCacheFields(updated));
       setMotto(updated.motto?.trim() ?? '');
+      return true;
     } catch (e: any) {
       Alert.alert('同步失败', e?.message ?? '请检查网络与后端');
-    } finally {
-      setMottoBusy(false);
+      return false;
     }
   };
 
@@ -259,7 +268,7 @@ export default function ProfileScreen() {
       setAvatarUploading(true);
       try {
         const updated = await patchUserProfile(user, { avatar: dataUri });
-        await cacheProfileFromServer(cacheFieldsFromServer(updated));
+        await cacheProfileFromServer(serverProfileToCacheFields(updated));
         setAvatarUri(updated.avatar);
       } catch (e: any) {
         Alert.alert('上传失败', e?.message ?? '请检查网络与后端；图片过大时请换一张较小的图。');
@@ -277,7 +286,7 @@ export default function ProfileScreen() {
     setAvatarUploading(true);
     try {
       const updated = await patchUserProfile(user, { avatar: null });
-      await cacheProfileFromServer(cacheFieldsFromServer(updated));
+      await cacheProfileFromServer(serverProfileToCacheFields(updated));
       setAvatarUri(updated.avatar);
     } catch (e: any) {
       Alert.alert('清除失败', e?.message ?? '');
@@ -361,19 +370,98 @@ export default function ProfileScreen() {
     setPwdOpen(true);
   };
 
-  const roleName = ROLES.find((r) => r.id === targetRoleId)?.name ?? targetRoleId;
+  const loggedIn = Boolean(username && username !== '未登录');
+
+  const openFieldEdit = (kind: 'username' | 'email' | 'motto') => {
+    if (!loggedIn) {
+      Alert.alert('提示', '请先登录');
+      return;
+    }
+    if (kind === 'username' && !apiBase) {
+      Alert.alert('提示', '修改用户名需要已配置后端并登录同步账号。');
+      return;
+    }
+    const initial = kind === 'username' ? username : kind === 'email' ? email : motto;
+    setEditDraft(initial);
+    setEditKind(kind);
+  };
+
+  const submitFieldEdit = async () => {
+    const user = (await getUsername())?.trim();
+    if (!user || user === '未登录') return;
+    const draft = editDraft.trim();
+    if (editKind === 'username') {
+      if (!validUsername(draft)) {
+        Alert.alert('提示', '用户名为 2–32 位字母、数字或下划线');
+        return;
+      }
+      if (draft === user) {
+        setEditKind(null);
+        return;
+      }
+      setFieldBusy(true);
+      try {
+        const p = await renameUsername(user, draft);
+        await cacheProfileFromServer(serverProfileToCacheFields(p));
+        setUsername(p.username);
+        setEmail(p.email);
+        setTargetRoleId(p.targetRoleId);
+        setPrefs(p.interviewPrefs);
+        setAvatarUri(p.avatar);
+        setMotto(p.motto?.trim() ?? '');
+        setEditKind(null);
+      } catch (e: any) {
+        Alert.alert('修改失败', e?.message ?? '');
+      } finally {
+        setFieldBusy(false);
+      }
+      return;
+    }
+    if (editKind === 'email') {
+      if (!validEmail(draft)) {
+        Alert.alert('提示', '请输入有效邮箱');
+        return;
+      }
+      setFieldBusy(true);
+      try {
+        if (apiBase) {
+          const updated = await patchUserProfile(user, { email: draft });
+          await cacheProfileFromServer(serverProfileToCacheFields(updated));
+          setEmail(updated.email);
+        } else {
+          await saveEmail(draft);
+          setEmail(draft);
+        }
+        setEditKind(null);
+      } catch (e: any) {
+        Alert.alert('修改失败', e?.message ?? '');
+      } finally {
+        setFieldBusy(false);
+      }
+      return;
+    }
+    if (editKind === 'motto') {
+      setFieldBusy(true);
+      try {
+        const ok = await persistMotto(draft);
+        if (ok) setEditKind(null);
+      } finally {
+        setFieldBusy(false);
+      }
+    }
+  };
 
   return (
-    <ThemedView style={styles.container}>
-      <SafeAreaView style={styles.container} edges={['top']}>
+    <ThemedView style={[styles.container, { backgroundColor: CREAM_BG }]}>
+      <SafeAreaView style={[styles.container, { backgroundColor: CREAM_BG }]} edges={['top']}>
         <AppHeader title="个人中心" onPressMenu={() => router.back()} />
         {loading ? (
-          <View style={styles.loadingBox}>
+          <View style={[styles.loadingBox, { backgroundColor: CREAM_BG }]}>
             <ActivityIndicator size="large" color={palette.tint} />
           </View>
         ) : (
           <ScrollView
-            contentContainerStyle={styles.body}
+            contentContainerStyle={[styles.body, { backgroundColor: CREAM_BG }]}
             refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={palette.tint} />}>
             {profileHint ? (
               <View style={[styles.hintBanner, { backgroundColor: palette.muted, borderColor: palette.cardBorder }]}>
@@ -381,12 +469,9 @@ export default function ProfileScreen() {
               </View>
             ) : null}
 
-            <Card style={styles.card}>
+            <Card style={[styles.card, styles.cardShadow, { backgroundColor: CARD_CREAM, borderColor: palette.cardBorder }]}>
               <CardHeader>
                 <ThemedText type="defaultSemiBold">用户信息</ThemedText>
-                <ThemedText style={{ color: palette.icon }}>
-                  {apiBase ? '数据来自 MongoDB（后端）' : '后端未连接，仅本机缓存'}
-                </ThemedText>
               </CardHeader>
               <CardBody style={{ gap: 16, alignItems: 'center' }}>
                 <Pressable
@@ -421,33 +506,28 @@ export default function ProfileScreen() {
                     </View>
                   </View>
                 </Pressable>
-                <ThemedText style={{ color: palette.icon, fontSize: 12 }}>点击头像上传或更换（需已配置后端并登录）</ThemedText>
-                <View style={{ width: '100%', gap: 8 }}>
-                  <Row label="用户名" value={username} palette={palette} />
-                  <Row label="邮箱" value={email} palette={palette} />
-                  <Row label="目标岗位" value={roleName} palette={palette} />
+                <View style={{ width: '100%', gap: 2 }}>
+                  <Pressable
+                    onPress={() => openFieldEdit('username')}
+                    style={({ pressed }) => [styles.editRow, { opacity: pressed ? 0.72 : 1 }]}>
+                    <Row label="用户名" value={username} palette={palette} />
+                    <MaterialIcons name="chevron-right" size={22} color={palette.icon} />
+                  </Pressable>
+                  <Pressable
+                    onPress={() => openFieldEdit('email')}
+                    style={({ pressed }) => [styles.editRow, { opacity: pressed ? 0.72 : 1 }]}>
+                    <Row label="邮箱" value={email} palette={palette} />
+                    <MaterialIcons name="chevron-right" size={22} color={palette.icon} />
+                  </Pressable>
+                  <Pressable
+                    onPress={() => openFieldEdit('motto')}
+                    style={({ pressed }) => [styles.editRow, { opacity: pressed ? 0.72 : 1 }]}>
+                    <Row label="座右铭" value={motto.trim() ? motto : '未填写'} palette={palette} mutedValue={!motto.trim()} />
+                    <MaterialIcons name="chevron-right" size={22} color={palette.icon} />
+                  </Pressable>
                 </View>
-                <View style={{ width: '100%', gap: 6 }}>
-                  <ThemedText style={{ color: palette.icon, fontSize: 13 }}>座右铭</ThemedText>
-                  <TextInput
-                    value={motto}
-                    editable={!mottoBusy}
-                    onChangeText={setMotto}
-                    onEndEditing={() => void persistMotto(motto)}
-                    placeholder="写一句激励自己的话"
-                    placeholderTextColor={palette.icon}
-                    multiline
-                    style={[
-                      styles.mottoInput,
-                      { borderColor: palette.cardBorder, color: palette.text, backgroundColor: palette.background },
-                    ]}
-                  />
-                </View>
-                <ThemedText style={{ color: palette.icon, fontSize: 13, alignSelf: 'flex-start' }}>
-                  切换目标岗位后，新开始的面试将按该岗位题库与标准进行；已配置后端时会同步到数据库。
-                </ThemedText>
                 <View style={styles.rolePick}>
-                  {ROLES.map((r) => (
+                  {sortRolesByPreference(targetRoleId).map((r) => (
                     <Pressable
                       key={r.id}
                       onPress={() => persistTargetRole(r.id)}
@@ -455,7 +535,7 @@ export default function ProfileScreen() {
                         styles.roleChip,
                         {
                           borderColor: targetRoleId === r.id ? palette.tint : palette.cardBorder,
-                          backgroundColor: targetRoleId === r.id ? 'rgba(22,119,255,0.12)' : palette.background,
+                          backgroundColor: targetRoleId === r.id ? 'rgba(22,119,255,0.12)' : CREAM_BG,
                         },
                       ]}>
                       <ThemedText style={{ fontWeight: '800', color: targetRoleId === r.id ? palette.tint : palette.text, fontSize: 13 }}>
@@ -467,14 +547,11 @@ export default function ProfileScreen() {
               </CardBody>
             </Card>
 
-            <Card style={styles.card}>
+            <Card style={[styles.card, styles.cardShadow, { backgroundColor: CARD_CREAM, borderColor: palette.cardBorder }]}>
               <CardHeader>
-                <ThemedText type="defaultSemiBold">设置</ThemedText>
-                <ThemedText style={{ color: palette.icon }}>面试偏好与账号安全</ThemedText>
+                <ThemedText type="defaultSemiBold">定制化面试偏好</ThemedText>
               </CardHeader>
-              <CardBody style={{ gap: 16 }}>
-                <ThemedText type="defaultSemiBold">面试偏好</ThemedText>
-
+              <CardBody style={{ gap: 16, paddingBottom: 14 }}>
                 <View style={{ gap: 8 }}>
                   <ThemedText style={{ color: palette.icon, fontSize: 13 }}>面试轮次（技术问答上限，5–15）</ThemedText>
                   <View style={styles.roundRow}>
@@ -487,7 +564,7 @@ export default function ProfileScreen() {
                           styles.roundChip,
                           {
                             borderColor: prefs?.interviewRounds === n ? palette.tint : palette.cardBorder,
-                            backgroundColor: prefs?.interviewRounds === n ? 'rgba(22,119,255,0.12)' : palette.background,
+                            backgroundColor: prefs?.interviewRounds === n ? 'rgba(22,119,255,0.12)' : CREAM_BG,
                             opacity: prefs ? 1 : 0.5,
                           },
                         ]}>
@@ -504,14 +581,14 @@ export default function ProfileScreen() {
                       label="中文"
                       active={prefs?.interviewLanguage === 'zh'}
                       onPress={() => prefs && persistPrefs({ ...prefs, interviewLanguage: 'zh' })}
-                      palette={palette}
+                      palette={{ ...palette, background: CREAM_BG }}
                       disabled={!prefs}
                     />
                     <SegmentButton
                       label="English"
                       active={prefs?.interviewLanguage === 'en'}
                       onPress={() => prefs && persistPrefs({ ...prefs, interviewLanguage: 'en' })}
-                      palette={palette}
+                      palette={{ ...palette, background: CREAM_BG }}
                       disabled={!prefs}
                     />
                   </View>
@@ -524,40 +601,44 @@ export default function ProfileScreen() {
                       label="每轮给反馈"
                       active={prefs?.feedbackMode === 'per_turn'}
                       onPress={() => prefs && persistPrefs({ ...prefs, feedbackMode: 'per_turn' })}
-                      palette={palette}
+                      palette={{ ...palette, background: CREAM_BG }}
                       disabled={!prefs}
                     />
                     <SegmentButton
                       label="总结时反馈"
                       active={prefs?.feedbackMode === 'summary'}
                       onPress={() => prefs && persistPrefs({ ...prefs, feedbackMode: 'summary' })}
-                      palette={palette}
+                      palette={{ ...palette, background: CREAM_BG }}
                       disabled={!prefs}
                     />
                   </View>
                 </View>
-
-                <ThemedText style={{ color: palette.icon, fontSize: 12 }}>
-                  说明：已连接后端时偏好会写入 MongoDB；引擎与提示词可在后续版本读取该配置。
-                </ThemedText>
-
-                <Pressable
-                  onPress={onChangePassword}
-                  style={({ pressed }) => [styles.settingRow, { opacity: pressed ? 0.75 : 1, borderColor: palette.cardBorder }]}>
-                  <MaterialIcons name="lock-outline" size={22} color={palette.text} />
-                  <ThemedText style={{ flex: 1, fontWeight: '700' }}>修改密码</ThemedText>
-                  <ThemedText style={{ color: palette.icon }}>›</ThemedText>
-                </Pressable>
-
-                <Pressable
-                  onPress={onLogout}
-                  style={({ pressed }) => [styles.settingRow, { opacity: pressed ? 0.75 : 1, borderColor: palette.cardBorder }]}>
-                  <MaterialIcons name="logout" size={22} color={palette.danger} />
-                  <ThemedText style={{ flex: 1, fontWeight: '700', color: palette.danger }}>退出登录</ThemedText>
-                  <ThemedText style={{ color: palette.icon }}>›</ThemedText>
-                </Pressable>
               </CardBody>
             </Card>
+
+            <View style={styles.standaloneActions}>
+              <Pressable
+                onPress={onChangePassword}
+                style={({ pressed }) => [
+                  styles.standaloneRow,
+                  { borderColor: palette.cardBorder, backgroundColor: CARD_CREAM, opacity: pressed ? 0.88 : 1 },
+                ]}>
+                <MaterialIcons name="lock-outline" size={22} color={palette.text} />
+                <ThemedText style={{ flex: 1, fontWeight: '700' }}>修改密码</ThemedText>
+                <ThemedText style={{ color: palette.icon }}>›</ThemedText>
+              </Pressable>
+
+              <Pressable
+                onPress={onLogout}
+                style={({ pressed }) => [
+                  styles.standaloneRow,
+                  { borderColor: palette.cardBorder, backgroundColor: CARD_CREAM, opacity: pressed ? 0.88 : 1 },
+                ]}>
+                <MaterialIcons name="logout" size={22} color={palette.danger} />
+                <ThemedText style={{ flex: 1, fontWeight: '700', color: palette.danger }}>退出登录</ThemedText>
+                <ThemedText style={{ color: palette.icon }}>›</ThemedText>
+              </Pressable>
+            </View>
           </ScrollView>
         )}
 
@@ -607,16 +688,79 @@ export default function ProfileScreen() {
             </Pressable>
           </Pressable>
         </Modal>
+
+        <Modal visible={editKind !== null} transparent animationType="fade" onRequestClose={() => !fieldBusy && setEditKind(null)}>
+          <Pressable style={styles.modalOverlay} onPress={() => !fieldBusy && setEditKind(null)}>
+            <Pressable style={[styles.modalCard, { backgroundColor: CARD_CREAM, borderColor: palette.cardBorder }]} onPress={() => {}}>
+              <ThemedText type="defaultSemiBold" style={{ marginBottom: 8 }}>
+                {editKind === 'username' ? '修改用户名' : editKind === 'email' ? '修改邮箱' : '修改座右铭'}
+              </ThemedText>
+              <TextInput
+                value={editDraft}
+                onChangeText={setEditDraft}
+                placeholder={
+                  editKind === 'username'
+                    ? '2–32 位字母数字下划线'
+                    : editKind === 'email'
+                      ? 'name@example.com'
+                      : '写一句激励自己的话'
+                }
+                placeholderTextColor={palette.icon}
+                autoCapitalize={editKind === 'email' ? 'none' : 'none'}
+                keyboardType={editKind === 'email' ? 'email-address' : 'default'}
+                multiline={editKind === 'motto'}
+                numberOfLines={editKind === 'motto' ? 4 : 1}
+                editable={!fieldBusy}
+                style={[
+                  styles.fieldEditInput,
+                  {
+                    borderColor: palette.cardBorder,
+                    color: palette.text,
+                    backgroundColor: CREAM_BG,
+                    minHeight: editKind === 'motto' ? 100 : 44,
+                  },
+                ]}
+              />
+              <View style={{ flexDirection: 'row', gap: 12, marginTop: 8 }}>
+                <Pressable
+                  onPress={() => !fieldBusy && setEditKind(null)}
+                  style={[styles.modalBtn, { borderColor: palette.cardBorder, flex: 1 }]}>
+                  <ThemedText style={{ textAlign: 'center', fontWeight: '700' }}>取消</ThemedText>
+                </Pressable>
+                <Pressable
+                  disabled={fieldBusy}
+                  onPress={() => void submitFieldEdit()}
+                  style={[styles.modalBtn, { backgroundColor: palette.tint, flex: 1, opacity: fieldBusy ? 0.6 : 1 }]}>
+                  <ThemedText style={{ textAlign: 'center', fontWeight: '800', color: '#fff' }}>
+                    {fieldBusy ? '保存中…' : '保存'}
+                  </ThemedText>
+                </Pressable>
+              </View>
+            </Pressable>
+          </Pressable>
+        </Modal>
       </SafeAreaView>
     </ThemedView>
   );
 }
 
-function Row(props: { label: string; value: string; palette: (typeof Colors)['light'] | (typeof Colors)['dark'] }) {
+function Row(props: {
+  label: string;
+  value: string;
+  palette: (typeof Colors)['light'] | (typeof Colors)['dark'];
+  mutedValue?: boolean;
+}) {
   return (
-    <View style={{ flexDirection: 'row', justifyContent: 'space-between', gap: 12 }}>
+    <View style={{ flexDirection: 'row', justifyContent: 'space-between', gap: 12, flex: 1, alignItems: 'center' }}>
       <ThemedText style={{ color: props.palette.icon, minWidth: 72 }}>{props.label}</ThemedText>
-      <ThemedText style={{ flex: 1, fontWeight: '700', textAlign: 'right' }} numberOfLines={2}>
+      <ThemedText
+        style={{
+          flex: 1,
+          fontWeight: '700',
+          textAlign: 'right',
+          color: props.mutedValue ? props.palette.icon : props.palette.text,
+        }}
+        numberOfLines={props.label === '座右铭' ? 4 : 2}>
         {props.value}
       </ThemedText>
     </View>
@@ -682,13 +826,40 @@ const styles = StyleSheet.create({
     borderWidth: 2,
     borderColor: 'rgba(255,255,255,0.95)',
   },
-  mottoInput: {
-    minHeight: 64,
+  cardShadow: {
+    shadowColor: '#1e293b',
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.14,
+    shadowRadius: 18,
+    elevation: 10,
+  },
+  editRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingVertical: 12,
+    paddingHorizontal: 2,
+    width: '100%',
+  },
+  standaloneActions: {
+    gap: 10,
+    marginTop: 2,
+  },
+  standaloneRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingVertical: 14,
+    paddingHorizontal: 14,
+    borderRadius: UI.radiusLg,
+    borderWidth: 1,
+  },
+  fieldEditInput: {
     borderWidth: 1,
     borderRadius: UI.radius,
     paddingHorizontal: 12,
     paddingVertical: 10,
-    fontSize: 15,
+    fontSize: 16,
     textAlignVertical: 'top',
   },
   rolePick: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, alignSelf: 'stretch', justifyContent: 'center' },

@@ -24,11 +24,12 @@ const llm = require('../lib/llm');
     console.log('[aiContext] system chars:', ctx.system.length, 'rag hits:', ctx.hits.length, 'userContent chars:', ctx.userContent.length);
     console.log('[llm]', {
       hasApiKey: Boolean(llm.getApiKey()),
-      hasModel: Boolean(llm.getModel()),
+      llmModel: llm.getModel() || '(empty)',
+      interviewChatModel: llm.getInterviewChatModel(),
       baseUrl: llm.getBaseUrl(),
     });
-    if (!llm.getModel()) {
-      console.log('[hint] 在 .env 中设置 LLM_MODEL=你的方舟推理接入点 ID 后，可调用 POST /api/ai/chat');
+    if (!llm.getApiKey()) {
+      console.log('[hint] 配置 DASHSCOPE_API_KEY 或 LLM_API_KEY；面试回复使用 getInterviewChatModel()（默认 qwen-plus）');
     }
     console.log('OK');
   } catch (e) {
