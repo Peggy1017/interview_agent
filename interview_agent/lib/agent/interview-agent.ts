@@ -49,6 +49,12 @@ export type InterviewAssistantParams = {
 
   ragIntent?: 'question' | 'follow_up' | 'evaluate';
 
+  /**
+   * 可选：覆盖发给后端的 userMessage（用于前端本地 RAG 拼接等）。
+   * 注意：后端入库也会记录该 userMessage。
+   */
+  userMessageOverride?: string;
+
 };
 
 
@@ -73,7 +79,10 @@ function buildChatRequestBody(params: InterviewAssistantParams): Record<string, 
 
   const lastUser = [...params.messages].reverse().find((m) => m.role === 'user');
 
-  const userMessage = (lastUser?.content ?? '').trim() || '（候选人尚未发言）';
+  const userMessage =
+    (typeof params.userMessageOverride === 'string' && params.userMessageOverride.trim()
+      ? params.userMessageOverride.trim()
+      : (lastUser?.content ?? '').trim()) || '（候选人尚未发言）';
 
   const aiId = params.aiId ?? getDefaultAiId();
 
@@ -268,6 +277,137 @@ type SseEvt = {
   userTranscript?: string;
 
 };
+
+function streamSseViaXhr(opts: {
+  url: string;
+  jsonBody: unknown;
+  handlers: StreamInterviewHandlers;
+  signal?: AbortSignal;
+}): Promise<InterviewAssistantResult> {
+  return new Promise((resolve, reject) => {
+    let done = false;
+    let buffer = '';
+    let full = '';
+    let conversationId: string | undefined;
+    let userTranscript: string | undefined;
+    let lastIdx = 0;
+
+    const dispatch = (evt: SseEvt) => {
+      if (evt.type === 'delta' && evt.text) {
+        full += evt.text;
+        opts.handlers.onDelta(evt.text);
+      }
+      if (evt.type === 'thinking' && evt.text) {
+        opts.handlers.onThinking?.(evt.text);
+      }
+      if (evt.type === 'done') {
+        if (typeof evt.fullText === 'string' && evt.fullText.length > 0) full = evt.fullText;
+        if (evt.conversationId) conversationId = evt.conversationId;
+        if (typeof evt.userTranscript === 'string' && evt.userTranscript.length > 0) userTranscript = evt.userTranscript;
+        done = true;
+      }
+      if (evt.type === 'error') {
+        throw new Error(evt.message ?? 'Stream error');
+      }
+    };
+
+    const pumpText = (text: string) => {
+      if (!text) return;
+      buffer += text;
+      let sep: number;
+      while ((sep = buffer.indexOf('\n\n')) >= 0) {
+        const block = buffer.slice(0, sep);
+        buffer = buffer.slice(sep + 2);
+        const line = block
+          .split('\n')
+          .map((l) => l.trim())
+          .find((l) => l.startsWith('data:'));
+        if (!line) continue;
+        const jsonStr = line.slice(5).trim();
+        if (!jsonStr) continue;
+        try {
+          dispatch(JSON.parse(jsonStr) as SseEvt);
+        } catch (e) {
+          if (e instanceof SyntaxError) continue;
+          throw e;
+        }
+      }
+    };
+
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', opts.url, true);
+    xhr.setRequestHeader('Content-Type', 'application/json');
+    xhr.setRequestHeader('Accept', 'text/event-stream');
+
+    const abort = () => {
+      try {
+        xhr.abort();
+      } catch {
+        /* ignore */
+      }
+    };
+    if (opts.signal) {
+      if (opts.signal.aborted) abort();
+      else opts.signal.addEventListener('abort', abort, { once: true });
+    }
+
+    xhr.onprogress = () => {
+      try {
+        const rt = xhr.responseText || '';
+        const next = rt.slice(lastIdx);
+        lastIdx = rt.length;
+        pumpText(next);
+      } catch (e) {
+        abort();
+        reject(e);
+      }
+    };
+
+    xhr.onerror = () => {
+      reject(new Error('XHR stream error'));
+    };
+
+    xhr.onreadystatechange = () => {
+      if (xhr.readyState !== 4) return;
+      try {
+        const rt = xhr.responseText || '';
+        const next = rt.slice(lastIdx);
+        lastIdx = rt.length;
+        pumpText(next);
+        // 尝试处理尾部残留（可能没有以 \n\n 结尾）
+        if (buffer.trim()) {
+          const line = buffer
+            .trim()
+            .split('\n')
+            .map((l) => l.trim())
+            .find((l) => l.startsWith('data:'));
+          if (line) {
+            const jsonStr = line.slice(5).trim();
+            if (jsonStr) {
+              try {
+                dispatch(JSON.parse(jsonStr) as SseEvt);
+              } catch {
+                /* ignore */
+              }
+            }
+          }
+        }
+        if (xhr.status >= 400) {
+          return reject(new Error(`Backend stream ${xhr.status}: ${(xhr.responseText || '').slice(0, 200)}`));
+        }
+        resolve({ text: full.trim(), conversationId, userTranscript });
+      } catch (e) {
+        reject(e);
+      }
+    };
+
+    try {
+      xhr.send(JSON.stringify(opts.jsonBody ?? {}));
+    } catch (e) {
+      reject(e);
+    }
+  });
+}
 
 /**
 
@@ -482,10 +622,13 @@ export async function streamInterviewAssistantReply(
   const reader = res.body?.getReader?.();
 
   if (!reader) {
-
-    const bodyText = await res.text();
-
-    return parseInterviewSseBody(bodyText, handlers);
+    // RN/Expo 部分环境 fetch 不支持 ReadableStream：改用 XHR 真流式读取
+    return streamSseViaXhr({
+      url,
+      jsonBody: buildChatRequestBody(params),
+      handlers,
+      signal: params.signal,
+    });
 
   }
 
