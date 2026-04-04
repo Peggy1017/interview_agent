@@ -1,0 +1,20 @@
+@import url("https://fontsapi.zeoseven.com/415/main/result.css");
+
+body {
+  font-family: "WenYuan Serif SC VF";
+  font-weight: normal;
+}
+
+/* 根节点与表单控件（Web）；图标字体组件自带 font-family，优先级更高 */
+html,
+#root {
+  font-family: "WenYuan Serif SC VF", serif;
+  font-weight: normal;
+}
+
+input,
+textarea,
+button,
+select {
+  font-family: inherit;
+}

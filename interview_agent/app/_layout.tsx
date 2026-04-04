@@ -4,14 +4,30 @@ import { StatusBar } from 'expo-status-bar';
 import { useMemo } from 'react';
 import 'react-native-reanimated';
 
+import { APP_FONT_FAMILY } from '@/constants/theme';
+import { useAppFonts } from '@/hooks/use-app-fonts';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 
+import './global.css';
+
+const NAV_FONTS = {
+  regular: { fontFamily: APP_FONT_FAMILY, fontWeight: 'normal' as const },
+  medium: { fontFamily: APP_FONT_FAMILY, fontWeight: '500' as const },
+  bold: { fontFamily: APP_FONT_FAMILY, fontWeight: '600' as const },
+  heavy: { fontFamily: APP_FONT_FAMILY, fontWeight: '700' as const },
+};
+
 export default function RootLayout() {
+  const fontsReady = useAppFonts();
   const colorScheme = useColorScheme();
-  const navigationTheme = useMemo(
-    () => (colorScheme === 'dark' ? DarkTheme : DefaultTheme),
-    [colorScheme]
-  );
+  const navigationTheme = useMemo(() => {
+    const base = colorScheme === 'dark' ? DarkTheme : DefaultTheme;
+    return { ...base, fonts: NAV_FONTS };
+  }, [colorScheme]);
+
+  if (!fontsReady) {
+    return null;
+  }
 
   return (
     <ThemeProvider value={navigationTheme}>

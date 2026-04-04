@@ -95,12 +95,11 @@ function emptyRadarPayload(intro) {
   return {
     intro,
     weakAnalysisSummary: [
-      '你目前还没有已完成的模拟面试记录。',
-      '请先完成至少一场模拟面试并生成多维度报告。',
-      '完成后，系统会综合你多场面试的表现生成薄弱项分析。',
-      '该分析在首页固定为五句话，便于快速把握改进方向。',
-      '下方的能力雷达与推荐练习也将在有数据后自动展示。',
-    ].join(''),
+      '总结：当前尚无已完成模拟面试记录，无法从真实答题数据推断能力结构。',
+      '1. 请先完成至少一场模拟面试并生成多维度报告。',
+      '2. 系统将综合多场表现在能力雷达与分点薄弱说明中呈现。',
+      '3. 有数据后可结合推荐练习逐项巩固并在新面试中验证改进。',
+    ].join('\n'),
     weakPoints: [],
     practiceItems: [],
     radarDataAvailable: false,
@@ -126,13 +125,13 @@ async function getLearnPlan(userId) {
   }
 
   const blocks = list.map((doc, i) => `--- 第 ${i + 1} 场 ---\n${oneLineSummary(doc)}`).join('\n\n');
-  const context = `以下为该用户多场已完成面试的摘要（含得分、薄弱项与每场报告维度）。请综合全部场次的表现进行判断，不要只依据单场：\n\n${blocks}`;
+  const context = `以下为该用户多场已完成面试的摘要（含得分、薄弱项与每场报告维度）。请综合**全部场次**判断，单场仅作线索之一：\n\n${blocks}`;
 
-  const system = `你是面试辅导专家。根据候选人多场已完成面试的表现摘要，输出 JSON（不要 markdown 围栏，不要 JSON 外文字）。
+  const system = `你是面试辅导专家。根据候选人多场已完成面试的表现摘要，输出 JSON（**仅输出**合法 JSON：不使用 markdown 代码围栏，不在 JSON 前后加说明文字）。
 结构：
 {
   "intro": "1-2 句总述，点出当前主要提升方向",
-  "weakAnalysisSummary": "专门用于首页第一张卡片的「薄弱项分析」正文：必须恰好五句话（五句完整中文，以。！？结尾计数），综合所有场次的表现，点出主要薄弱方向与改进意义，语气简洁有力",
+  "weakAnalysisSummary": "「薄弱点分析」弹窗正文（多行纯文本）。第一行必须以「总结：」开头，冒号后为**恰好一句**中文概括多场面试整体结论（该行内不换行、不拆成多句）。换行后按点分析：每条单独一行，以「1.」「2.」「3.」…开头，至少 3 条、至多 6 条；与 weakPoints 各条一一对应或紧密呼应，说明现象、依据（可点名雷达偏低维度）与为何重要；语气专业、具体，与雷达分数自洽。",
   "weakPoints": [ { "title": "薄弱点标题（简短）", "detail": "结合上述数据的具体说明与为何重要，2-4 句" } ],
   "practiceItems": [ { "title": "练习题标题", "prompt": "可直接用于自测或口述的完整题目或场景描述，1-3 句" } ],
   "radarTechnical": [
@@ -153,7 +152,8 @@ async function getLearnPlan(userId) {
 要求：
 1）weakPoints 至少 3 条、至多 6 条；practiceItems 至少 4 条、至多 8 条；题目须与摘要中的岗位与薄弱项对应。
 2）radarTechnical / radarSoft 必须各恰好 5 项，label 必须与上面中文完全一致；score 为 0-100 整数，须综合「全部场次」的整体表现估计，反映候选人在该技术/非技术维度上的稳定水平。
-3）weakAnalysisSummary 必须与 weakPoints、雷达分数在结论上自洽；且必须恰好五句话，不得多也不得少。`;
+3）weakAnalysisSummary 必须含首行「总结：」+ 一句，且其后至少有「1.」「2.」「3.」三行分点，至多再到「6.」；分点数量与 weakPoints 条数尽量一致；必须与 weakPoints、雷达分数在结论上自洽。
+4）各文本字段少用「（）」「()」做夹注，用完整短句与逻辑承接讲清楚；避免括号套括号。`;
 
   const reportModel = String(process.env.INTERVIEW_REPORT_MODEL || '').trim() || undefined;
 
@@ -203,9 +203,24 @@ async function getLearnPlan(userId) {
     intro: intro || '根据你近期的面试表现，建议从下列薄弱点着手，并完成推荐练习。',
     weakAnalysisSummary:
       weakAnalysisSummary ||
-      (weakPoints[0]
-        ? `${weakPoints[0].title}：${weakPoints[0].detail.slice(0, 200)}`
-        : '请结合下方薄弱点列表查看详细分析。'),
+      (weakPoints.length >= 1
+        ? (() => {
+            const head = `总结：综合多场面试表现，建议优先关注${weakPoints[0].title}等相关能力，并与雷达偏低维度对照改进。`;
+            const pts = weakPoints.slice(0, 6).map((w, i) => {
+              const d = w.detail.length > 220 ? `${w.detail.slice(0, 220)}…` : w.detail;
+              return `${i + 1}. ${w.title}：${d}`;
+            });
+            while (pts.length < 3) {
+              pts.push(`${pts.length + 1}. 请结合下方推荐练习巩固，并在后续面试中验证改进效果。`);
+            }
+            return [head, ...pts].join('\n');
+          })()
+        : [
+            '总结：暂无法从现有数据归纳薄弱点。',
+            '1. 请完成至少一场模拟面试并生成多维度报告。',
+            '2. 有数据后将自动输出分点分析与雷达估计。',
+            '3. 可在此页查看推荐练习与历史记录。',
+          ].join('\n')),
     weakPoints,
     practiceItems,
     radarDataAvailable: true,

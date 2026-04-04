@@ -9,7 +9,7 @@
  */
 /**
  * 根地址应为 `http://主机:端口`，不要带 `/api`。
- * 若误写成 `http://192.168.x.x:3000/api`，此处会去掉末尾 `/api`，避免请求变成 `/api/api/ai/...` 导致 404。
+ * 若误写成 `.../api`、`.../api/ai`、`.../api/ai/interview`，会逐级去掉后缀，避免拼出 `/api/ai/interview/api/ai/...` 或误 POST 到错误路径。
  */
 export function getApiBaseUrl(): string {
   const u = process.env.EXPO_PUBLIC_API_BASE_URL;
@@ -17,8 +17,19 @@ export function getApiBaseUrl(): string {
     return '';
   }
   let s = u.trim().replace(/\/$/, '');
-  if (s.endsWith('/api')) {
-    s = s.slice(0, -4);
+  /** 较长后缀优先，避免误写 …/api/interviews 时再拼 /api/interviews/... 重复 */
+  const suffixes = ['/api/ai/interview', '/api/interviews', '/api/ai', '/api'];
+  for (let i = 0; i < 8; i++) {
+    const lower = s.toLowerCase();
+    let cut = false;
+    for (const suf of suffixes) {
+      if (lower.endsWith(suf.toLowerCase())) {
+        s = s.slice(0, s.length - suf.length).replace(/\/$/, '');
+        cut = true;
+        break;
+      }
+    }
+    if (!cut) break;
   }
   return s.replace(/\/$/, '');
 }

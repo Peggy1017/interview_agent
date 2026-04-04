@@ -37,9 +37,25 @@ const HEAT_ROW_LABEL_W = 34;
 /** 周一=0 … 周日=6 */
 const WEEKDAY_LABELS = ['一', '二', '三', '四', '五', '六', '日'];
 const HEAT_CELL = 18;
-/** 无完成记录；有完成记录时统一用浅色底 + 数字，不再用颜色深浅表示强弱 */
+/** 无完成记录 */
 const HEAT_EMPTY = '#E8E0D4';
-const HEAT_DONE = '#6EB0F8';
+/** 由浅到深：当日完成场次相对越多（相对热力图内 max）蓝色越深 */
+const HEAT_BLUES = ['#D6EAFC', '#A8D4F6', '#7AB8F0', '#5299E0', '#2563EB'] as const;
+/** 热力图外：底部 scrub 滑块等与数据档无关的强调色 */
+const HEAT_ACCENT = '#6EB0F8';
+
+function heatBgForCount(count: number, maxCount: number): string {
+  if (count <= 0) return HEAT_EMPTY;
+  if (maxCount <= 0) return HEAT_BLUES[HEAT_BLUES.length - 1];
+  const step = Math.ceil((count / maxCount) * HEAT_BLUES.length);
+  const idx = Math.min(HEAT_BLUES.length - 1, Math.max(0, step - 1));
+  return HEAT_BLUES[idx];
+}
+
+function heatNumColorForCount(count: number, maxCount: number): string {
+  if (count <= 0 || maxCount <= 0) return '#ffffff';
+  return count / maxCount >= 0.55 ? '#ffffff' : '#0c4a6e';
+}
 
 function startOfLocalDay(d: Date): Date {
   const x = new Date(d);
@@ -415,6 +431,13 @@ export default function HistoryScreen() {
             <Card style={[styles.card, ...cardChrome]}>
               <CardBody>
                 <ThemedText style={{ color: palette.icon }}>暂无模拟面试记录。去岗位页开始一场面试后，会话会保存在服务器。</ThemedText>
+                {__DEV__ ? (
+                  <ThemedText style={{ color: palette.icon, marginTop: 10, fontSize: 12, lineHeight: 18 }}>
+                    热力图演示：在 interview_agent 目录运行 npm run seed:heatmap（会为每场已完成会话写入模拟对话，点进记录可看到气泡内容）。语法检查：npm run
+                    check:seed-heatmap。当前用户：{userId}；须与种子一致（默认 UserA）。未登录为 guest 时 Bash：SEED_USER_ID=guest npm run
+                    seed:heatmap；PowerShell：{`$env:SEED_USER_ID='guest'; npm run seed:heatmap`}。
+                  </ThemedText>
+                ) : null}
                 <View style={{ marginTop: 12 }}>
                   <AppButton title="选择岗位" onPress={() => router.push('/roles')} />
                 </View>
@@ -428,11 +451,9 @@ export default function HistoryScreen() {
                 <ThemedText type="defaultSemiBold">面试活跃度</ThemedText>
                 <View style={{ gap: 4 }}>
                   <ThemedText style={{ color: palette.icon, fontSize: 12, lineHeight: 18 }}>
-                    方块内的数字表示当日已完成面试场数
+                    数字为当日已完成场数；蓝色越深表示相对越活跃
                   </ThemedText>
-                  <ThemedText style={{ color: palette.icon, fontSize: 12, lineHeight: 18 }}>
-                    单日最多 {heatmapModel.maxCount} 场
-                  </ThemedText>
+                 
                 </View>
               </CardHeader>
               <CardBody>
@@ -477,15 +498,18 @@ export default function HistoryScreen() {
                                 {
                                   backgroundColor: cell.isFuture
                                     ? HEAT_EMPTY
-                                    : cell.count > 0
-                                      ? HEAT_DONE
-                                      : HEAT_EMPTY,
+                                    : heatBgForCount(cell.count, heatmapModel.maxCount),
                                 },
                                 cell.ymd === heatmapModel.todayYmd && styles.heatCellToday,
                                 { opacity: cell.isFuture ? 0.25 : pressed ? 0.88 : 1 },
                               ]}>
                               {!cell.isFuture && cell.count > 0 ? (
-                                <ThemedText style={styles.heatCellNum} numberOfLines={1}>
+                                <ThemedText
+                                  style={[
+                                    styles.heatCellNum,
+                                    { color: heatNumColorForCount(cell.count, heatmapModel.maxCount) },
+                                  ]}
+                                  numberOfLines={1}>
                                   {cell.count > 99 ? '99+' : String(cell.count)}
                                 </ThemedText>
                               ) : null}
@@ -505,7 +529,7 @@ export default function HistoryScreen() {
                             {
                               width: scrubMetrics.thumbW,
                               left: scrubMetrics.thumbLeft,
-                              backgroundColor: HEAT_DONE,
+                              backgroundColor: HEAT_ACCENT,
                             },
                           ]}
                         />
@@ -670,7 +694,7 @@ const styles = StyleSheet.create({
   },
   heatCellToday: {
     borderWidth: 1.5,
-    borderColor: '#6EB0F8',
+    borderColor: '#0c4a6e',
   },
   scrubOuter: { gap: 6, marginTop: 4 },
   scrubTrack: {

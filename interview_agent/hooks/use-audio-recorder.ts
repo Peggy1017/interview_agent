@@ -1,6 +1,15 @@
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { Audio } from 'expo-av';
+
+/** expo-av 全局同一时间只能有一个处于 prepared/ recording 的 Recording，必须 unload 后再建新的 */
+async function safeUnloadRecording(rec: Audio.Recording): Promise<void> {
+  try {
+    await rec.stopAndUnloadAsync();
+  } catch {
+    /* 已 unload 或状态异常时忽略 */
+  }
+}
 
 type RecorderState =
   | { status: 'idle' }
@@ -11,6 +20,8 @@ type RecorderState =
 
 export function useAudioRecorder() {
   const recordingRef = useRef<Audio.Recording | null>(null);
+  /** 防止 press-in 连点或异步重叠导致第二个 prepareToRecordAsync */
+  const startingRef = useRef(false);
   /** 部分机型上 stop 后 durationMillis 恒为 0，用墙钟时间兜底 */
   const recordingStartedAtRef = useRef<number | null>(null);
   const [state, setState] = useState<RecorderState>({ status: 'idle' });
@@ -18,6 +29,15 @@ export function useAudioRecorder() {
   const [lastDurationMs, setLastDurationMs] = useState<number | null>(null);
 
   const isRecording = state.status === 'recording' || state.status === 'stopping';
+
+  useEffect(() => {
+    return () => {
+      const rec = recordingRef.current;
+      recordingRef.current = null;
+      startingRef.current = false;
+      if (rec) void safeUnloadRecording(rec);
+    };
+  }, []);
 
   const requestPermission = useCallback(async () => {
     setState({ status: 'requesting_permission' });
@@ -30,9 +50,10 @@ export function useAudioRecorder() {
   }, []);
 
   const start = useCallback(async () => {
+    if (recordingRef.current || startingRef.current) return;
+    startingRef.current = true;
+    let rec: Audio.Recording | null = null;
     try {
-      if (recordingRef.current) return;
-
       const ok = await requestPermission();
       if (!ok) return;
 
@@ -41,18 +62,20 @@ export function useAudioRecorder() {
         playsInSilentModeIOS: true,
       });
 
-      const rec = new Audio.Recording();
-      recordingRef.current = rec;
-
+      rec = new Audio.Recording();
       await rec.prepareToRecordAsync(Audio.RecordingOptionsPresets.HIGH_QUALITY);
+      recordingRef.current = rec;
       await rec.startAsync();
       recordingStartedAtRef.current = Date.now();
       setLastUri(null);
       setLastDurationMs(null);
       setState({ status: 'recording' });
     } catch (e: any) {
+      if (rec) await safeUnloadRecording(rec);
       recordingRef.current = null;
       setState({ status: 'error', error: e?.message ?? 'Failed to start recording.' });
+    } finally {
+      startingRef.current = false;
     }
   }, [requestPermission]);
 
@@ -61,6 +84,7 @@ export function useAudioRecorder() {
     if (!rec) return null;
     setState({ status: 'stopping' });
     recordingRef.current = null;
+    startingRef.current = false;
 
     try {
       const status = await rec.stopAndUnloadAsync();
@@ -83,6 +107,7 @@ export function useAudioRecorder() {
       return { uri, durationMs };
     } catch (e: any) {
       recordingStartedAtRef.current = null;
+      void safeUnloadRecording(rec);
       setState({ status: 'error', error: e?.message ?? 'Failed to stop recording.' });
       return null;
     }

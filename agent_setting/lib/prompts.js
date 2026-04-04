@@ -8,7 +8,7 @@ const PROMPTS_DIR = path.join(__dirname, '..', 'prompts');
 
 /** 仅用于列表展示排除（说明文档不算「可执行提示词」） */
 const DEFAULT_LIST_IGNORE = new Set(
-  (process.env.PROMPTS_LIST_IGNORE || 'README.md,CHANGELOG.md')
+  (process.env.PROMPTS_LIST_IGNORE || 'README.md,CHANGELOG.md,base_prompt.md')
     .split(',')
     .map((s) => s.trim().toLowerCase())
     .filter(Boolean),

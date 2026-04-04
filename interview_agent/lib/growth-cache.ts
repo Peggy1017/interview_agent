@@ -3,7 +3,8 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import type { GrowthInsight } from '@/lib/api/growth';
 import type { RoleId } from '@/lib/content/roles';
 
-const PREFIX = '@growth_insight_snapshot_v1_';
+/** v2：走势句改为三选一「明显上升/下降/波动」，与 analysisBullets 柱状图分点解耦 */
+const PREFIX = '@growth_insight_snapshot_v2_';
 
 function key(userId: string, roleId: RoleId) {
   return `${PREFIX}${userId.trim()}_${roleId}`;

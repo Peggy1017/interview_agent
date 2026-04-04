@@ -18,7 +18,7 @@ export type LearnRadarAxis = {
 
 export type LearnPlanPayload = {
   intro: string;
-  /** 大模型生成的首页首卡「薄弱项分析」正文：约定恰好五句话（综合多场面试） */
+  /** 大模型生成的「薄弱点分析」弹窗正文：首行「总结：」+ 一句概括，换行后 1.2.3… 分点（至少 3 点） */
   weakAnalysisSummary?: string;
   weakPoints: LearnWeakPoint[];
   practiceItems: LearnPracticeItem[];

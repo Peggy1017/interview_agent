@@ -7,6 +7,8 @@
     "dev": "node index.js",
     "mcp": "node mcp/interview-knowledge-mcp.js",
     "check:ai": "node scripts/check-ai-setup.js",
+    "seed:heatmap": "node scripts/seed-interview-heatmap.js",
+    "lint:expo": "npm run lint --prefix ../interview_agent",
     "test": "echo \"Error: no test specified\" && exit 1"
   },
   "keywords": [],
@@ -16,10 +18,14 @@
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.27.1",
     "dotenv": "^17.2.3",
+    "expo-document-picker": "^55.0.11",
     "express": "^5.1.0",
+    "mammoth": "^1.12.0",
     "mongodb": "^7.1.0",
     "mongoose": "^9.0.0",
     "multer": "^2.1.1",
-    "socket.io": "^4.8.1"
+    "pdf-parse": "^2.4.5",
+    "socket.io": "^4.8.1",
+    "word-extractor": "^1.0.4"
   }
 }

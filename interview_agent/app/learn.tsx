@@ -49,36 +49,85 @@ function formatHistoryTime(iso: string | null): string {
   return d.toLocaleString('zh-CN', { dateStyle: 'short', timeStyle: 'short' });
 }
 
-/** 用简短文案概括薄弱点（intro + 前几条 weakPoints） */
+/** 兜底正文：首行总结（无「总结：」前缀，弹窗内单独加粗），以下 1.2.3… 分点，「：」前含序号小标题 */
+function firstSummarySentence(s: string, maxLen: number): string {
+  const t = s.trim();
+  if (!t) return '';
+  const m = t.match(/^[^。！？]+[。！？]?/);
+  const one = m ? m[0].trim() : t;
+  return one.length > maxLen ? `${one.slice(0, maxLen)}…` : one;
+}
+
+/** 解析薄弱点弹窗正文：去掉历史前缀「总结：」；分析行在首个全角/半角冒号处拆成加粗标签与正文 */
+function parseWeakAnalysisModal(raw: string): { summary: string; analysisLines: { labelBold: string; body: string }[] } {
+  const lines = String(raw || '')
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0);
+  if (lines.length === 0) {
+    return { summary: '', analysisLines: [] };
+  }
+  let summary = '';
+  let rest = lines;
+  const first = lines[0];
+  if (/^总结[：:]/.test(first)) {
+    summary = first.replace(/^总结[：:]\s*/, '').trim();
+    rest = lines.slice(1);
+  } else if (/^\d+\.\s/.test(first)) {
+    summary = '';
+    rest = lines;
+  } else {
+    summary = first;
+    rest = lines.slice(1);
+  }
+  const analysisLines = rest.map((line) => {
+    const idx = line.search(/[：:]/);
+    if (idx >= 0) {
+      return { labelBold: line.slice(0, idx + 1), body: line.slice(idx + 1).trim() };
+    }
+    return { labelBold: '', body: line };
+  });
+  return { summary, analysisLines };
+}
+
 function buildWeakSummary(plan: LearnPlanPayload): string {
-  const chunks: string[] = [];
   const intro = String(plan.intro || '').trim();
-  if (intro) {
-    const short = intro.length > 220 ? `${intro.slice(0, 220)}…` : intro;
-    chunks.push(short);
+  const wps = plan.weakPoints.filter((w) => String(w.title || '').trim() || String(w.detail || '').trim());
+  if (!intro && wps.length === 0) {
+    return [
+      '暂无薄弱项数据；完成至少一场模拟面试并生成报告后，将在此给出简要分析。',
+      '1. 先完成模拟面试并生成多维度报告：系统将依据报告更新雷达与薄弱项。',
+      '2. 综合多场表现：雷达与分点分析会随数据增多而更准确。',
+      '3. 推荐练习与验证：可结合列表逐项巩固并在新面试中验证。',
+    ].join('\n');
   }
-  const wps = plan.weakPoints.slice(0, 4);
-  for (const w of wps) {
-    const t = String(w.title || '').trim();
-    const d = String(w.detail || '').trim();
-    if (!t && !d) continue;
-    const line = d.length > 100 ? `${d.slice(0, 100)}…` : d;
-    chunks.push(t ? `· ${t}：${line}` : `· ${line}`);
+  const summaryBody = intro
+    ? firstSummarySentence(intro, 120)
+    : wps[0]
+      ? `当前最需关注「${wps[0].title}」，建议结合雷达与下方列表逐项改进。`
+      : '数据不足，请继续完成面试以完善分析。';
+  const lines: string[] = [summaryBody];
+  const wantPoints = Math.min(6, Math.max(3, wps.length || 3));
+  for (let i = 0; i < wantPoints; i++) {
+    const w = wps[i];
+    if (w) {
+      const d = w.detail.length > 200 ? `${w.detail.slice(0, 200)}…` : w.detail;
+      lines.push(`${i + 1}. ${w.title}：${d}`);
+    } else {
+      lines.push(`${i + 1}. 巩固建议：请结合下方薄弱点列表与推荐练习继续巩固。`);
+    }
   }
-  if (chunks.length === 0) {
-    return '暂无薄弱项数据。完成至少一场模拟面试并生成报告后，将在此给出简要分析。';
-  }
-  return chunks.join('\n');
+  return lines.join('\n');
 }
 
 export default function LearnScreen() {
   const router = useRouter();
   const scheme = useColorScheme();
   const palette = Colors[scheme ?? 'light'];
-  const { width: windowW } = useWindowDimensions();
-  /** 弹窗内双雷达并排，单图边长（避免纵向过高、无需上下滑动） */
-  const radarModalInnerW = Math.min(windowW - 40, 440) - 24;
-  const radarSize = Math.max(150, Math.min(192, Math.floor((radarModalInnerW - 10) / 2)));
+  const { width: windowW, height: windowH } = useWindowDimensions();
+  /** 首屏卡片内双雷达并排，单图边长（与卡片内边距匹配） */
+  const radarCardInnerW = Math.min(windowW - 32, 440) - 28;
+  const radarSizeMain = Math.max(130, Math.min(192, Math.floor((radarCardInnerW - 10) / 2)));
 
   const [data, setData] = useState<LearnPlanPayload | null>(null);
   const [loading, setLoading] = useState(true);
@@ -92,7 +141,7 @@ export default function LearnScreen() {
   const [histItems, setHistItems] = useState<LearnPracticeHistoryItem[]>([]);
   const [histTotal, setHistTotal] = useState(0);
 
-  const [radarModalOpen, setRadarModalOpen] = useState(false);
+  const [weakModalOpen, setWeakModalOpen] = useState(false);
 
   const cardChrome = useMemo(
     () => [styles.cardSurface, styles.cardShadow, { borderColor: palette.cardBorder, backgroundColor: CARD_CREAM }],
@@ -105,6 +154,26 @@ export default function LearnScreen() {
     if (w) return w;
     return buildWeakSummary(data);
   }, [data]);
+
+  const weakModalParsed = useMemo(() => parseWeakAnalysisModal(weakCardText), [weakCardText]);
+
+  /**
+   * 薄弱点弹窗：加宽可读区域；竖向与横向之比 4:3（高:宽），即 height = width × 4/3。
+   * 若按当前宽度算出的高度超出屏幕，则先压高度再反推宽度以保持比例。
+   */
+  const weakModalSize = useMemo(() => {
+    const hPad = 40; // 与 modalRoot padding 20×2 对齐
+    const innerW = windowW - hPad;
+    /** 尽量用满横向空间，上限 560，避免旧版 300 封顶过窄 */
+    let width = Math.min(560, Math.max(240, innerW));
+    const maxH = Math.max(320, windowH - hPad - 24);
+    let height = Math.round((width * 4) / 3);
+    if (height > maxH) {
+      height = maxH;
+      width = Math.round((height * 3) / 4);
+    }
+    return { width, height };
+  }, [windowW, windowH]);
 
   const radarTechAxes = useMemo(() => {
     const r = data?.radarTechnical;
@@ -234,65 +303,107 @@ export default function LearnScreen() {
 
           {!loading && !error && data ? (
             <>
-              <Pressable onPress={() => setRadarModalOpen(true)} style={({ pressed }) => [{ opacity: pressed ? 0.92 : 1 }]}>
-                <Card style={[styles.card, ...cardChrome]}>
-                  <CardHeader>
-                    <ThemedText type="defaultSemiBold">薄弱点分析</ThemedText>
-                  </CardHeader>
-                  <CardBody>
-                    <ThemedText style={{ color: palette.text, lineHeight: 22 }}>{weakCardText}</ThemedText>
-                    <ThemedText style={{ color: ACCENT, fontSize: 13, marginTop: 10, fontWeight: '600' }}>
-                      点击查看雷达图 →
+              <Card style={[styles.card, ...cardChrome]}>
+                <CardHeader>
+                  <ThemedText type="defaultSemiBold">能力雷达</ThemedText>
+                </CardHeader>
+                <CardBody style={{ paddingTop: 0 }}>
+                  {!radarOk ? (
+                    <ThemedText style={{ color: palette.warning, fontSize: 12, marginBottom: 8 }} numberOfLines={3}>
+                      暂无已完成面试数据；有数据后将自动更新。
                     </ThemedText>
-                  </CardBody>
-                </Card>
-              </Pressable>
+                  ) : null}
+                  <View style={styles.radarRow}>
+                    <View style={styles.radarCol}>
+                      <LearnDimensionRadar
+                        title="技术"
+                        axes={radarTechAxes}
+                        size={radarSizeMain}
+                        dimmed={!radarOk}
+                        compact
+                      />
+                    </View>
+                    <View style={styles.radarCol}>
+                      <LearnDimensionRadar
+                        title="非技术"
+                        axes={radarSoftAxes}
+                        size={radarSizeMain}
+                        dimmed={!radarOk}
+                        compact
+                      />
+                    </View>
+                  </View>
+                  <Pressable
+                    onPress={() => setWeakModalOpen(true)}
+                    style={({ pressed }) => [styles.weakLinkRow, { opacity: pressed ? 0.85 : 1 }]}>
+                    <ThemedText style={{ color: ACCENT, fontSize: 13, fontWeight: '600' }}>
+                      点击查看薄弱点分析 →
+                    </ThemedText>
+                  </Pressable>
+                </CardBody>
+              </Card>
 
               <Modal
-                visible={radarModalOpen}
+                visible={weakModalOpen}
                 animationType="fade"
                 transparent
-                onRequestClose={() => setRadarModalOpen(false)}>
+                onRequestClose={() => setWeakModalOpen(false)}>
                 <View style={styles.modalRoot}>
-                  <Pressable style={StyleSheet.absoluteFill} onPress={() => setRadarModalOpen(false)} />
+                  <Pressable style={StyleSheet.absoluteFill} onPress={() => setWeakModalOpen(false)} />
                   <View
-                    style={[styles.modalCard, styles.cardShadow, { borderColor: palette.cardBorder, backgroundColor: CARD_CREAM }]}>
-                    <View style={styles.modalBody}>
-                      <ThemedText type="defaultSemiBold" style={{ fontSize: 16, marginBottom: 4 }}>
-                        能力雷达
-                      </ThemedText>
-                      <ThemedText
-                        style={{ color: palette.icon, fontSize: 12, lineHeight: 17, marginBottom: 8 }}
-                        numberOfLines={2}>
-                        基于多场已完成面试综合估计；左为技术五维，右为非技术五维。
-                      </ThemedText>
-                      {!radarOk ? (
-                        <ThemedText style={{ color: palette.warning, fontSize: 11, marginBottom: 6 }} numberOfLines={2}>
-                          暂无已完成面试数据；有数据后将自动更新。
+                    style={[
+                      styles.modalCard,
+                      styles.cardShadow,
+                      {
+                        borderColor: palette.cardBorder,
+                        backgroundColor: CARD_CREAM,
+                        width: weakModalSize.width,
+                        height: weakModalSize.height,
+                      },
+                    ]}>
+                    <ScrollView
+                      style={{ flex: 1 }}
+                      contentContainerStyle={styles.weakModalScroll}
+                      keyboardShouldPersistTaps="handled"
+                      showsVerticalScrollIndicator>
+                      <ThemedText style={[styles.weakModalTitle, { color: palette.text }]}>薄弱点分析</ThemedText>
+                      {weakModalParsed.summary ? (
+                        <ThemedText style={[styles.weakModalSummary, { color: palette.text }]}>
+                          {weakModalParsed.summary}
                         </ThemedText>
                       ) : null}
-                      <View style={styles.radarRow}>
-                        <View style={styles.radarCol}>
-                          <LearnDimensionRadar
-                            title="技术"
-                            axes={radarTechAxes}
-                            size={radarSize}
-                            dimmed={!radarOk}
-                            compact
-                          />
-                        </View>
-                        <View style={styles.radarCol}>
-                          <LearnDimensionRadar
-                            title="非技术"
-                            axes={radarSoftAxes}
-                            size={radarSize}
-                            dimmed={!radarOk}
-                            compact
-                          />
-                        </View>
-                      </View>
-                      <AppButton title="关闭" onPress={() => setRadarModalOpen(false)} style={{ backgroundColor: ACCENT, marginTop: 6 }} />
-                    </View>
+                      {weakModalParsed.summary && weakModalParsed.analysisLines.length > 0 ? (
+                        <View style={styles.weakModalSectionGap} />
+                      ) : null}
+                      {weakModalParsed.analysisLines.map((row, i) => {
+                        const mb = i === weakModalParsed.analysisLines.length - 1 ? 0 : 10;
+                        return row.labelBold ? (
+                          <ThemedText
+                            key={i}
+                            style={[styles.weakModalAnalysisLine, { color: palette.text, marginBottom: mb }]}>
+                            <ThemedText style={[styles.weakModalLabelBold, { color: palette.text }]}>
+                              {row.labelBold}
+                            </ThemedText>
+                            {row.body ? (
+                              <ThemedText style={{ color: palette.text, fontWeight: '400' }}>
+                                {row.body.startsWith(' ') ? row.body : ` ${row.body}`}
+                              </ThemedText>
+                            ) : null}
+                          </ThemedText>
+                        ) : (
+                          <ThemedText
+                            key={i}
+                            style={[styles.weakModalAnalysisLine, { color: palette.text, marginBottom: mb }]}>
+                            {row.body}
+                          </ThemedText>
+                        );
+                      })}
+                      <AppButton
+                        title="关闭"
+                        onPress={() => setWeakModalOpen(false)}
+                        style={{ backgroundColor: ACCENT, marginTop: 14 }}
+                      />
+                    </ScrollView>
                   </View>
                 </View>
               </Modal>
@@ -300,7 +411,6 @@ export default function LearnScreen() {
               <Card style={[styles.card, ...cardChrome]}>
                 <CardHeader>
                   <ThemedText type="defaultSemiBold">岗位练习</ThemedText>
-                  <ThemedText style={{ color: palette.icon }}>先选择目标岗位，再进入 10 题问答练习</ThemedText>
                 </CardHeader>
                 <CardBody style={{ gap: 12 }}>
                   <View style={styles.roleRow}>
@@ -341,7 +451,7 @@ export default function LearnScreen() {
                     style={{ backgroundColor: ACCENT, opacity: !selectedRole ? 0.5 : 1 }}
                   />
                   <ThemedText style={{ color: palette.icon, fontSize: 12, lineHeight: 18 }}>
-                    标注：未完成的练习不保存、不打分；需做完 10 题并生成总评后，才会记入下方历史并计分。
+                    标注：未完成的练习不保存、不打分
                   </ThemedText>
                 </CardBody>
               </Card>
@@ -349,7 +459,9 @@ export default function LearnScreen() {
               <Card style={[styles.card, ...cardChrome]}>
                 <CardHeader>
                   <ThemedText type="defaultSemiBold">历史练习记录</ThemedText>
-                  <ThemedText style={{ color: palette.icon }}>仅展示已完成的岗位练习</ThemedText>
+                  <ThemedText style={{ color: palette.icon, fontSize: 12, lineHeight: 18 }}>
+                    仅展示已完成的岗位练习
+                  </ThemedText>
                 </CardHeader>
                 <CardBody style={{ gap: 12 }}>
                   {histLoading && histItems.length === 0 ? (
@@ -467,13 +579,17 @@ const styles = StyleSheet.create({
   modalCard: {
     zIndex: 1,
     alignSelf: 'center',
-    width: '100%',
-    maxWidth: 440,
     borderRadius: UI.radiusLg,
     borderWidth: 1,
     overflow: 'hidden',
   },
-  modalBody: { padding: 12, paddingBottom: 14 },
+  weakModalScroll: { padding: 12, paddingBottom: 14, flexGrow: 1 },
+  weakModalTitle: { fontSize: 19, fontWeight: '800', marginBottom: 10, letterSpacing: 0.3 },
+  weakModalSummary: { fontSize: 15, fontWeight: '700', lineHeight: 22 },
+  weakModalSectionGap: { height: 14 },
+  weakModalAnalysisLine: { fontSize: 14, lineHeight: 21 },
+  weakModalLabelBold: { fontWeight: '800' },
+  weakLinkRow: { marginTop: 4, paddingVertical: 6 },
   radarRow: {
     flexDirection: 'row',
     gap: 10,

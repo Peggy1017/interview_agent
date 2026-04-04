@@ -28,12 +28,16 @@ const MAPPING = {
   keyboard: 'keyboard',
   plus: 'add',
   'paperclip': 'attach-file',
+  /** PDF / Word 简历 */
+  'doc.text.fill': 'description',
   photo: 'photo-camera',
   'briefcase.fill': 'work',
   'play.fill': 'play-arrow',
   'pause.fill': 'pause',
   'chart.line.uptrend.xyaxis': 'show-chart',
   'gearshape.fill': 'settings',
+  /** 联系客服 / 帮助 */
+  headphones: 'headset',
   'person.crop.circle.fill': 'account-circle',
   /** 刷新 */
   'arrow.clockwise': 'refresh',

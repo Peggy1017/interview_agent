@@ -9,7 +9,6 @@ import {
   RefreshControl,
   ScrollView,
   StyleSheet,
-  TextInput,
   View,
   useWindowDimensions,
 } from 'react-native';
@@ -19,6 +18,7 @@ import * as ImagePicker from 'expo-image-picker';
 
 import { AppHeader } from '@/components/app/app-header';
 import { ThemedText } from '@/components/themed-text';
+import { ThemedTextInput } from '@/components/themed-text-input';
 import { ThemedView } from '@/components/themed-view';
 import { Card, CardBody, CardHeader } from '@/components/ui/card';
 import { getApiBaseUrl } from '@/constants/api';
@@ -176,6 +176,7 @@ export default function ProfileScreen() {
     if (apiBase && user) {
       try {
         const updated = await patchUserProfile(user, { interviewPrefs: next });
+        await saveInterviewPrefs(next);
         await cacheProfileFromServer(serverProfileToCacheFields(updated));
         setAvatarUri(updated.avatar);
         setMotto(updated.motto?.trim() ?? '');
@@ -648,7 +649,7 @@ export default function ProfileScreen() {
               <ThemedText type="defaultSemiBold" style={{ marginBottom: 12 }}>
                 修改密码
               </ThemedText>
-              <TextInput
+              <ThemedTextInput
                 placeholder="当前密码"
                 placeholderTextColor={palette.icon}
                 secureTextEntry
@@ -656,7 +657,7 @@ export default function ProfileScreen() {
                 onChangeText={setPwdCurrent}
                 style={[styles.pwdInput, { borderColor: palette.cardBorder, color: palette.text }]}
               />
-              <TextInput
+              <ThemedTextInput
                 placeholder="新密码（至少 6 位）"
                 placeholderTextColor={palette.icon}
                 secureTextEntry
@@ -664,7 +665,7 @@ export default function ProfileScreen() {
                 onChangeText={setPwdNew}
                 style={[styles.pwdInput, { borderColor: palette.cardBorder, color: palette.text }]}
               />
-              <TextInput
+              <ThemedTextInput
                 placeholder="确认新密码"
                 placeholderTextColor={palette.icon}
                 secureTextEntry
@@ -695,7 +696,7 @@ export default function ProfileScreen() {
               <ThemedText type="defaultSemiBold" style={{ marginBottom: 8 }}>
                 {editKind === 'username' ? '修改用户名' : editKind === 'email' ? '修改邮箱' : '修改座右铭'}
               </ThemedText>
-              <TextInput
+              <ThemedTextInput
                 value={editDraft}
                 onChangeText={setEditDraft}
                 placeholder={

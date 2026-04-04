@@ -57,6 +57,7 @@ function getPublicBaseUrl() {
 
 function extFromMime(mime, originalName) {
   if (originalName && path.extname(originalName)) return path.extname(originalName);
+  if (mime && mime.includes('webm')) return '.webm';
   if (mime && mime.includes('mp4')) return '.m4a';
   if (mime && mime.includes('wav')) return '.wav';
   if (mime && mime.includes('mpeg')) return '.mp3';

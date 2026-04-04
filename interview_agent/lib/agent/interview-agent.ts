@@ -1,10 +1,16 @@
+import { Platform } from 'react-native';
+
 import { getApiBaseUrl, getDefaultAiId } from '@/constants/api';
 
 import type { ChatMessage, LlmMessage } from '@/lib/chat/types';
 
 import type { RoleId } from '@/lib/content/roles';
 
-import { toLlmMessagesForInterview, type InterviewFeedbackMode } from '@/lib/interview/engine';
+import {
+  toLlmMessagesForInterview,
+  type InterviewFeedbackMode,
+  type InterviewLanguage,
+} from '@/lib/interview/engine';
 
 import { chatWithAgent } from '@/lib/agent/openai';
 
@@ -55,6 +61,12 @@ export type InterviewAssistantParams = {
    */
   userMessageOverride?: string;
 
+  /** 与个人中心「使用语言」一致，驱动后端面试输出语言与作答语言检查 */
+  interviewLanguage?: InterviewLanguage;
+
+  /** 与个人中心「面试轮次」一致；无后端时用于本地 OpenAI 兜底 system 文案 */
+  mainRoundLimit?: number;
+
 };
 
 
@@ -70,6 +82,18 @@ export type InterviewAssistantResult = {
   /** 语音接口 /api/ai/interview/voice-stream 在 done 中带上的识别文本 */
 
   userTranscript?: string;
+
+  /** 模型在回复末尾 JSON 中声明的面试阶段（与引擎对齐） */
+
+  interviewPhase?: string;
+
+  /** ongoing | ended — 防止模型「忘记」是否已结案 */
+
+  interviewStatus?: 'ongoing' | 'ended';
+
+  /** 模型判断本轮用户输入是否切题；用于客户端累计答非所问次数 */
+
+  answerRelevance?: 'on_topic' | 'off_topic';
 
 };
 
@@ -88,6 +112,8 @@ function buildChatRequestBody(params: InterviewAssistantParams): Record<string, 
 
   const feedbackMode = params.feedbackMode ?? 'per_turn';
 
+  const interviewLanguage = params.interviewLanguage === 'en' ? 'en' : 'zh';
+
   const body: Record<string, unknown> = {
 
     userMessage,
@@ -101,6 +127,8 @@ function buildChatRequestBody(params: InterviewAssistantParams): Record<string, 
     ragLimit: 8,
 
     feedbackMode,
+
+    interviewLanguage,
 
   };
 
@@ -174,11 +202,17 @@ export async function getInterviewAssistantReply(params: InterviewAssistantParam
 
     }
 
-    let json: { reply?: string; conversationId?: string };
+    let json: {
+      reply?: string;
+      conversationId?: string;
+      interviewPhase?: string;
+      interviewStatus?: string;
+      answerRelevance?: string;
+    };
 
     try {
 
-      json = JSON.parse(textBody) as { reply?: string; conversationId?: string };
+      json = JSON.parse(textBody) as typeof json;
 
     } catch {
 
@@ -188,11 +222,22 @@ export async function getInterviewAssistantReply(params: InterviewAssistantParam
 
     if (typeof json.reply === 'string' && json.reply.trim().length > 0) {
 
+      const st = json.interviewStatus;
       return {
 
         text: json.reply.trim(),
 
         conversationId: json.conversationId,
+
+        ...(typeof json.interviewPhase === 'string' && json.interviewPhase.trim()
+          ? { interviewPhase: json.interviewPhase.trim() }
+          : {}),
+
+        ...(st === 'ended' || st === 'ongoing' ? { interviewStatus: st } : {}),
+
+        ...(json.answerRelevance === 'off_topic' || json.answerRelevance === 'on_topic'
+          ? { answerRelevance: json.answerRelevance }
+          : {}),
 
       };
 
@@ -231,6 +276,8 @@ export async function getInterviewAssistantReply(params: InterviewAssistantParam
     messages: withPlaceholder,
 
     feedbackMode,
+
+    mainRoundLimit: params.mainRoundLimit,
 
   });
 
@@ -276,6 +323,12 @@ type SseEvt = {
 
   userTranscript?: string;
 
+  interviewPhase?: string;
+
+  interviewStatus?: 'ongoing' | 'ended';
+
+  answerRelevance?: 'on_topic' | 'off_topic';
+
 };
 
 function streamSseViaXhr(opts: {
@@ -290,6 +343,9 @@ function streamSseViaXhr(opts: {
     let full = '';
     let conversationId: string | undefined;
     let userTranscript: string | undefined;
+    let interviewPhase: string | undefined;
+    let interviewStatus: 'ongoing' | 'ended' | undefined;
+    let answerRelevance: 'on_topic' | 'off_topic' | undefined;
     let lastIdx = 0;
 
     const dispatch = (evt: SseEvt) => {
@@ -304,6 +360,9 @@ function streamSseViaXhr(opts: {
         if (typeof evt.fullText === 'string' && evt.fullText.length > 0) full = evt.fullText;
         if (evt.conversationId) conversationId = evt.conversationId;
         if (typeof evt.userTranscript === 'string' && evt.userTranscript.length > 0) userTranscript = evt.userTranscript;
+        if (typeof evt.interviewPhase === 'string' && evt.interviewPhase.trim()) interviewPhase = evt.interviewPhase.trim();
+        if (evt.interviewStatus === 'ended' || evt.interviewStatus === 'ongoing') interviewStatus = evt.interviewStatus;
+        if (evt.answerRelevance === 'off_topic' || evt.answerRelevance === 'on_topic') answerRelevance = evt.answerRelevance;
         done = true;
       }
       if (evt.type === 'error') {
@@ -395,7 +454,14 @@ function streamSseViaXhr(opts: {
         if (xhr.status >= 400) {
           return reject(new Error(`Backend stream ${xhr.status}: ${(xhr.responseText || '').slice(0, 200)}`));
         }
-        resolve({ text: full.trim(), conversationId, userTranscript });
+        resolve({
+          text: full.trim(),
+          conversationId,
+          userTranscript,
+          ...(interviewPhase ? { interviewPhase } : {}),
+          ...(interviewStatus ? { interviewStatus } : {}),
+          ...(answerRelevance ? { answerRelevance } : {}),
+        });
       } catch (e) {
         reject(e);
       }
@@ -426,6 +492,12 @@ function parseInterviewSseBody(sseText: string, handlers: StreamInterviewHandler
   let conversationId: string | undefined;
 
   let userTranscriptOut: string | undefined;
+
+  let interviewPhaseOut: string | undefined;
+
+  let interviewStatusOut: 'ongoing' | 'ended' | undefined;
+
+  let answerRelevanceOut: 'on_topic' | 'off_topic' | undefined;
 
   let sep: number;
 
@@ -462,6 +534,24 @@ function parseInterviewSseBody(sseText: string, handlers: StreamInterviewHandler
       if (typeof evt.userTranscript === 'string' && evt.userTranscript.length > 0) {
 
         userTranscriptOut = evt.userTranscript;
+
+      }
+
+      if (typeof evt.interviewPhase === 'string' && evt.interviewPhase.trim()) {
+
+        interviewPhaseOut = evt.interviewPhase.trim();
+
+      }
+
+      if (evt.interviewStatus === 'ended' || evt.interviewStatus === 'ongoing') {
+
+        interviewStatusOut = evt.interviewStatus;
+
+      }
+
+      if (evt.answerRelevance === 'off_topic' || evt.answerRelevance === 'on_topic') {
+
+        answerRelevanceOut = evt.answerRelevance;
 
       }
 
@@ -547,7 +637,14 @@ function parseInterviewSseBody(sseText: string, handlers: StreamInterviewHandler
 
   }
 
-  return { text: full.trim(), conversationId, userTranscript: userTranscriptOut };
+  return {
+    text: full.trim(),
+    conversationId,
+    userTranscript: userTranscriptOut,
+    ...(interviewPhaseOut ? { interviewPhase: interviewPhaseOut } : {}),
+    ...(interviewStatusOut ? { interviewStatus: interviewStatusOut } : {}),
+    ...(answerRelevanceOut ? { answerRelevance: answerRelevanceOut } : {}),
+  };
 
 }
 
@@ -644,7 +741,11 @@ export async function streamInterviewAssistantReply(
 
   let userTranscript: string | undefined;
 
+  let interviewPhase: string | undefined;
 
+  let interviewStatus: 'ongoing' | 'ended' | undefined;
+
+  let answerRelevance: 'on_topic' | 'off_topic' | undefined;
 
   while (true) {
 
@@ -653,8 +754,6 @@ export async function streamInterviewAssistantReply(
     if (done) break;
 
     buffer += decoder.decode(value, { stream: true });
-
-
 
     let sep;
 
@@ -724,6 +823,24 @@ export async function streamInterviewAssistantReply(
 
         }
 
+        if (typeof evt.interviewPhase === 'string' && evt.interviewPhase.trim()) {
+
+          interviewPhase = evt.interviewPhase.trim();
+
+        }
+
+        if (evt.interviewStatus === 'ended' || evt.interviewStatus === 'ongoing') {
+
+          interviewStatus = evt.interviewStatus;
+
+        }
+
+        if (evt.answerRelevance === 'off_topic' || evt.answerRelevance === 'on_topic') {
+
+          answerRelevance = evt.answerRelevance;
+
+        }
+
       }
 
       if (evt.type === 'error') {
@@ -735,8 +852,6 @@ export async function streamInterviewAssistantReply(
     }
 
   }
-
-
 
   if (buffer.trim()) {
 
@@ -766,6 +881,12 @@ export async function streamInterviewAssistantReply(
 
           if (typeof evt.userTranscript === 'string' && evt.userTranscript.length > 0) userTranscript = evt.userTranscript;
 
+          if (typeof evt.interviewPhase === 'string' && evt.interviewPhase.trim()) interviewPhase = evt.interviewPhase.trim();
+
+          if (evt.interviewStatus === 'ended' || evt.interviewStatus === 'ongoing') interviewStatus = evt.interviewStatus;
+
+          if (evt.answerRelevance === 'off_topic' || evt.answerRelevance === 'on_topic') answerRelevance = evt.answerRelevance;
+
         }
 
       } catch {
@@ -778,9 +899,14 @@ export async function streamInterviewAssistantReply(
 
   }
 
-
-
-  return { text: full.trim(), conversationId, userTranscript };
+  return {
+    text: full.trim(),
+    conversationId,
+    userTranscript,
+    ...(interviewPhase ? { interviewPhase } : {}),
+    ...(interviewStatus ? { interviewStatus } : {}),
+    ...(answerRelevance ? { answerRelevance } : {}),
+  };
 
 }
 
@@ -812,6 +938,8 @@ export type VoiceStreamInterviewParams = {
 
   signal?: AbortSignal;
 
+  interviewLanguage?: InterviewLanguage;
+
 };
 
 
@@ -840,15 +968,27 @@ export async function streamInterviewVoiceReply(
 
   const form = new FormData();
 
-  form.append('audio', {
-
-    uri: params.audioUri,
-
-    name: params.audioName ?? 'audio.m4a',
-
-    type: params.audioType ?? 'audio/m4a',
-
-  } as unknown as Blob); // React Native FormData file shape
+  if (Platform.OS === 'web') {
+    const resp = await fetch(params.audioUri);
+    const blob = await resp.blob();
+    const name =
+      params.audioName ??
+      (blob.type.includes('webm')
+        ? 'recording.webm'
+        : blob.type.includes('mp4')
+          ? 'recording.mp4'
+          : 'recording.m4a');
+    form.append('audio', blob, name);
+  } else {
+    form.append(
+      'audio',
+      {
+        uri: params.audioUri,
+        name: params.audioName ?? 'audio.m4a',
+        type: params.audioType ?? 'audio/m4a',
+      } as unknown as Blob,
+    );
+  }
 
   form.append('userId', params.userId);
 
@@ -863,6 +1003,8 @@ export async function streamInterviewVoiceReply(
   form.append('aiId', params.aiId ?? getDefaultAiId());
 
   form.append('feedbackMode', params.feedbackMode ?? 'per_turn');
+
+  form.append('interviewLanguage', params.interviewLanguage === 'en' ? 'en' : 'zh');
 
   if (params.interviewCompleted === true) {
 
@@ -923,6 +1065,12 @@ export async function streamInterviewVoiceReply(
   let conversationId: string | undefined;
 
   let userTranscript: string | undefined;
+
+  let interviewPhase: string | undefined;
+
+  let interviewStatus: 'ongoing' | 'ended' | undefined;
+
+  let answerRelevance: 'on_topic' | 'off_topic' | undefined;
 
   while (true) {
 
@@ -988,6 +1136,12 @@ export async function streamInterviewVoiceReply(
 
         if (typeof evt.userTranscript === 'string' && evt.userTranscript.length > 0) userTranscript = evt.userTranscript;
 
+        if (typeof evt.interviewPhase === 'string' && evt.interviewPhase.trim()) interviewPhase = evt.interviewPhase.trim();
+
+        if (evt.interviewStatus === 'ended' || evt.interviewStatus === 'ongoing') interviewStatus = evt.interviewStatus;
+
+        if (evt.answerRelevance === 'off_topic' || evt.answerRelevance === 'on_topic') answerRelevance = evt.answerRelevance;
+
       }
 
       if (evt.type === 'error') {
@@ -1028,6 +1182,12 @@ export async function streamInterviewVoiceReply(
 
           if (typeof evt.userTranscript === 'string' && evt.userTranscript.length > 0) userTranscript = evt.userTranscript;
 
+          if (typeof evt.interviewPhase === 'string' && evt.interviewPhase.trim()) interviewPhase = evt.interviewPhase.trim();
+
+          if (evt.interviewStatus === 'ended' || evt.interviewStatus === 'ongoing') interviewStatus = evt.interviewStatus;
+
+          if (evt.answerRelevance === 'off_topic' || evt.answerRelevance === 'on_topic') answerRelevance = evt.answerRelevance;
+
         }
 
       } catch {
@@ -1040,7 +1200,14 @@ export async function streamInterviewVoiceReply(
 
   }
 
-  return { text: full.trim(), conversationId, userTranscript };
+  return {
+    text: full.trim(),
+    conversationId,
+    userTranscript,
+    ...(interviewPhase ? { interviewPhase } : {}),
+    ...(interviewStatus ? { interviewStatus } : {}),
+    ...(answerRelevance ? { answerRelevance } : {}),
+  };
 
 }
 

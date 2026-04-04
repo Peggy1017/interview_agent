@@ -5,16 +5,18 @@ import {
   Platform,
   ScrollView,
   StyleSheet,
-  TextInput,
+  useWindowDimensions,
   View,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { AppHeader } from '@/components/app/app-header';
 import { ThemedText } from '@/components/themed-text';
+import { ThemedTextInput } from '@/components/themed-text-input';
 import { ThemedView } from '@/components/themed-view';
 import { AppButton } from '@/components/ui/button';
 import { Card, CardBody, CardHeader } from '@/components/ui/card';
+import { LearnPracticeOverallFeedbackSections } from '@/components/learn-practice-overall-feedback';
 import { FormattedFeedbackText } from '@/components/ui/formatted-feedback-text';
 import { getApiBaseUrl } from '@/constants/api';
 import { Colors, UI } from '@/constants/theme';
@@ -24,6 +26,7 @@ import {
   gradeLearnPracticeAnswer,
   summarizeLearnPractice,
   type LearnPracticeRound,
+  type LearnPracticeSummaryPayload,
 } from '@/lib/api/learn-practice';
 import { getUsername } from '@/lib/auth/session';
 import { getRole, ROLES, type RoleId } from '@/lib/content/roles';
@@ -34,8 +37,9 @@ const CARD_CREAM = '#FFFBF5';
 const ACCENT = '#6EB0F8';
 const TOTAL = 10;
 
-/** 与 agent_setting 提示词一致：明确跳过记 0 分 */
-const SKIP_ANSWER_MARK = '【跳过】不了解本题考点，按规则记0分';
+/** 跳过本题：本地记 0 分，不请求单题评分模型（与 agent_setting isSkippedPracticeAnswer 一致） */
+const SKIP_ROUND_ANSWER = '（已跳过）';
+const SKIP_ROUND_FEEDBACK = '你已跳过本题，本题记 0 分。可直接进入下一题。';
 
 function paramFirst(v: string | string[] | undefined): string | undefined {
   const s = Array.isArray(v) ? v[0] : v;
@@ -50,6 +54,10 @@ export default function LearnPracticeScreen() {
 
   const scheme = useColorScheme();
   const palette = Colors[scheme ?? 'light'];
+  const insets = useSafeAreaInsets();
+  const { height: winH } = useWindowDimensions();
+  /** 练习页：内容区至少一屏高，底部留白由 spacer 吸收，避免题目与输入全挤在上半屏 */
+  const practiceScrollMinH = Math.max(440, winH - insets.top - 56 - insets.bottom - 12);
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -61,11 +69,7 @@ export default function LearnPracticeScreen() {
   /** 本题已提交，等待点「下一题」或最后一题后进入总评 */
   const [pendingFeedback, setPendingFeedback] = useState<{ score: number; feedback: string } | null>(null);
   const [summaryLoading, setSummaryLoading] = useState(false);
-  const [summary, setSummary] = useState<{
-    overallScore: number;
-    overallFeedback: string;
-    sessionId?: string;
-  } | null>(null);
+  const [summary, setSummary] = useState<LearnPracticeSummaryPayload | null>(null);
 
   const cardChrome = useMemo(
     () => [styles.cardSurface, styles.cardShadow, { borderColor: palette.cardBorder, backgroundColor: CARD_CREAM }],
@@ -121,7 +125,7 @@ export default function LearnPracticeScreen() {
       setGrading(true);
       setError(null);
       try {
-        const { score, feedback } = await gradeLearnPracticeAnswer({
+        const { score, feedback, dimensionScores } = await gradeLearnPracticeAnswer({
           userId: uid,
           roleId,
           questionIndex: currentIndex,
@@ -133,6 +137,7 @@ export default function LearnPracticeScreen() {
           answer: a,
           score,
           feedback,
+          ...(dimensionScores && Object.keys(dimensionScores).length >= 8 ? { dimensionScores } : {}),
         };
         roundsRef.current = [...roundsRef.current, round];
         setPendingFeedback({ score, feedback });
@@ -150,8 +155,17 @@ export default function LearnPracticeScreen() {
   }, [answer, gradeWithAnswer]);
 
   const onSkipQuestion = useCallback(() => {
-    void gradeWithAnswer(SKIP_ANSWER_MARK);
-  }, [gradeWithAnswer]);
+    if (!currentQuestion) return;
+    const round: LearnPracticeRound = {
+      question: currentQuestion,
+      answer: SKIP_ROUND_ANSWER,
+      score: 0,
+      feedback: SKIP_ROUND_FEEDBACK,
+    };
+    roundsRef.current = [...roundsRef.current, round];
+    setError(null);
+    setPendingFeedback({ score: 0, feedback: SKIP_ROUND_FEEDBACK });
+  }, [currentQuestion]);
 
   const goNextOrFinish = useCallback(async () => {
     if (!pendingFeedback) return;
@@ -221,10 +235,18 @@ export default function LearnPracticeScreen() {
                   <ThemedText style={{ color: palette.icon, fontSize: 13 }}>总体得分</ThemedText>
                   <ThemedText style={[styles.scoreNum, { color: ACCENT }]}>{summary.overallScore}</ThemedText>
                   <ThemedText style={{ color: palette.icon, fontSize: 12 }}>/ 100</ThemedText>
+                  <ThemedText style={{ color: palette.icon, fontSize: 11, marginTop: 6, textAlign: 'center' }}>
+                    综合分为 10 题得分取算术平均。单题分由技术五维占八成、非技术三维占二成合成。
+                  </ThemedText>
                 </View>
-                <FormattedFeedbackText
-                  text={summary.overallFeedback}
-                  style={{ color: palette.text, lineHeight: 24 }}
+                <LearnPracticeOverallFeedbackSections
+                  data={{
+                    overallFeedback: summary.overallFeedback,
+                    overallSummary: summary.overallSummary,
+                    overallTechnical: summary.overallTechnical,
+                    overallNonTechnical: summary.overallNonTechnical,
+                  }}
+                  palette={{ text: palette.text, icon: palette.icon }}
                 />
                 {summary.sessionId ? (
                   <AppButton
@@ -248,99 +270,111 @@ export default function LearnPracticeScreen() {
             behavior={Platform.OS === 'ios' ? 'padding' : undefined}
             keyboardVerticalOffset={Platform.OS === 'ios' ? 8 : 0}>
             <ScrollView
-              contentContainerStyle={styles.body}
+              contentContainerStyle={[
+                styles.bodyPractice,
+                {
+                  minHeight: practiceScrollMinH,
+                  flexGrow: 1,
+                  justifyContent: 'space-between',
+                },
+              ]}
               keyboardShouldPersistTaps="handled"
               keyboardDismissMode="on-drag">
-              <ThemedText style={[styles.progress, { color: palette.icon }]}>
-                第 {currentIndex + 1} / {TOTAL} 题
-              </ThemedText>
+              <View style={styles.practiceUpper}>
+                <ThemedText style={[styles.progress, { color: palette.icon }]}>
+                  第 {currentIndex + 1} / {TOTAL} 题
+                </ThemedText>
 
-              <Card style={[styles.card, ...cardChrome]}>
-                <CardHeader>
-                  <ThemedText type="defaultSemiBold">题目</ThemedText>
-                </CardHeader>
-                <CardBody>
-                  <ThemedText style={{ color: palette.text, lineHeight: 24 }}>{currentQuestion}</ThemedText>
-                </CardBody>
-              </Card>
+                <Card style={[styles.card, ...cardChrome]}>
+                  <CardHeader>
+                    <ThemedText type="defaultSemiBold">题目</ThemedText>
+                  </CardHeader>
+                  <CardBody style={styles.cardBodyAir}>
+                    <ThemedText style={[styles.questionText, { color: palette.text }]}>{currentQuestion}</ThemedText>
+                  </CardBody>
+                </Card>
 
-              {!pendingFeedback ? (
-                <>
-                  <Card style={[styles.card, ...cardChrome]}>
-                    <CardHeader>
-                      <ThemedText type="defaultSemiBold">你的回答</ThemedText>
-                    </CardHeader>
-                    <CardBody>
-                      <TextInput
-                        value={answer}
-                        onChangeText={setAnswer}
-                        placeholder="在此输入回答，尽量结构化、可量化…"
-                        placeholderTextColor={palette.icon}
-                        multiline
-                        editable={!grading}
-                        style={[
-                          styles.input,
-                          {
-                            color: palette.text,
-                            borderColor: palette.cardBorder,
-                            backgroundColor: CREAM_BG,
-                          },
-                        ]}
-                        textAlignVertical="top"
+                {!pendingFeedback ? (
+                  <>
+                    <Card style={[styles.card, ...cardChrome]}>
+                      <CardHeader>
+                        <ThemedText type="defaultSemiBold">你的回答</ThemedText>
+                      </CardHeader>
+                      <CardBody style={styles.cardBodyAir}>
+                        <ThemedTextInput
+                          value={answer}
+                          onChangeText={setAnswer}
+                          placeholder="在此输入回答，尽量结构化、可量化…"
+                          placeholderTextColor={palette.icon}
+                          multiline
+                          editable={!grading}
+                          style={[
+                            styles.input,
+                            {
+                              color: palette.text,
+                              borderColor: palette.cardBorder,
+                              backgroundColor: CREAM_BG,
+                            },
+                          ]}
+                          textAlignVertical="top"
+                        />
+                      </CardBody>
+                    </Card>
+                    {error ? (
+                      <ThemedText style={{ color: palette.danger, marginBottom: 4 }}>{error}</ThemedText>
+                    ) : null}
+                    <View style={styles.actionCol}>
+                      <AppButton
+                        title={grading ? '评分中…' : '提交答案'}
+                        onPress={() => onSubmitAnswer()}
+                        disabled={grading || !answer.trim()}
+                        style={{ backgroundColor: ACCENT, opacity: grading || !answer.trim() ? 0.55 : 1 }}
                       />
-                    </CardBody>
-                  </Card>
-                  {error ? (
-                    <ThemedText style={{ color: palette.danger, marginBottom: 8 }}>{error}</ThemedText>
-                  ) : null}
-                  <View style={{ gap: 10 }}>
-                    <AppButton
-                      title={grading ? '评分中…' : '提交答案'}
-                      onPress={() => onSubmitAnswer()}
-                      disabled={grading || !answer.trim()}
-                      style={{ backgroundColor: ACCENT, opacity: grading || !answer.trim() ? 0.55 : 1 }}
-                    />
-                    <AppButton
-                      title={grading ? '评分中…' : '跳过本题（记0分）'}
-                      onPress={() => onSkipQuestion()}
-                      disabled={grading}
-                      variant="secondary"
-                    />
-                  </View>
-                </>
-              ) : (
-                <>
-                  <Card style={[styles.card, ...cardChrome]}>
-                    <CardHeader>
-                      <ThemedText type="defaultSemiBold">本题得分</ThemedText>
-                      <ThemedText style={{ color: ACCENT, fontSize: 22, fontWeight: '900' }}>
-                        {pendingFeedback.score} / 100
-                      </ThemedText>
-                    </CardHeader>
-                    <CardBody>
-                      <FormattedFeedbackText
-                        text={pendingFeedback.feedback}
-                        style={{ color: palette.text, lineHeight: 24 }}
+                      <AppButton
+                        title={grading ? '评分中…' : '跳过本题（记0分）'}
+                        onPress={() => onSkipQuestion()}
+                        disabled={grading}
+                        variant="secondary"
                       />
-                    </CardBody>
-                  </Card>
-                  {error ? (
-                    <ThemedText style={{ color: palette.danger, marginBottom: 8 }}>{error}</ThemedText>
-                  ) : null}
-                  <AppButton
-                    title={
-                      summaryLoading
-                        ? '生成总评中…'
-                        : currentIndex < TOTAL - 1
-                          ? '下一题'
-                          : '完成并查看总评'
-                    }
-                    onPress={() => void goNextOrFinish()}
-                    disabled={summaryLoading}
-                    style={{ backgroundColor: ACCENT, opacity: summaryLoading ? 0.6 : 1 }}
-                  />
-                </>
-              )}
+                    </View>
+                  </>
+                ) : (
+                  <>
+                    <Card style={[styles.card, ...cardChrome]}>
+                      <CardHeader>
+                        <ThemedText type="defaultSemiBold">本题得分</ThemedText>
+                        <ThemedText style={{ color: ACCENT, fontSize: 22, fontWeight: '900' }}>
+                          {pendingFeedback.score} / 100
+                        </ThemedText>
+                      </CardHeader>
+                      <CardBody style={styles.cardBodyAir}>
+                        <FormattedFeedbackText
+                          text={pendingFeedback.feedback}
+                          style={{ color: palette.text, lineHeight: 24 }}
+                        />
+                      </CardBody>
+                    </Card>
+                    {error ? (
+                      <ThemedText style={{ color: palette.danger, marginBottom: 4 }}>{error}</ThemedText>
+                    ) : null}
+                    <View style={styles.actionCol}>
+                      <AppButton
+                        title={
+                          summaryLoading
+                            ? '生成总评中…'
+                            : currentIndex < TOTAL - 1
+                              ? '下一题'
+                              : '完成并查看总评'
+                        }
+                        onPress={() => void goNextOrFinish()}
+                        disabled={summaryLoading}
+                        style={{ backgroundColor: ACCENT, opacity: summaryLoading ? 0.6 : 1 }}
+                      />
+                    </View>
+                  </>
+                )}
+              </View>
+              <View style={styles.practiceSpacer} />
             </ScrollView>
           </KeyboardAvoidingView>
         )}
@@ -353,8 +387,19 @@ const styles = StyleSheet.create({
   container: { flex: 1 },
   flex1: { flex: 1 },
   body: { padding: 16, gap: 12, paddingBottom: 32 },
+  /** 答题中：块间距略放大，并与底部 spacer 搭配平衡竖向空间 */
+  bodyPractice: {
+    paddingHorizontal: 16,
+    paddingTop: 20,
+    paddingBottom: 32,
+  },
+  practiceUpper: { gap: 22 },
+  practiceSpacer: { flexGrow: 1, minHeight: 32 },
+  cardBodyAir: { paddingTop: 14, paddingBottom: 16 },
+  questionText: { fontSize: 16, lineHeight: 26 },
+  actionCol: { gap: 14, marginTop: 4 },
   center: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: 24 },
-  progress: { fontSize: 13, fontWeight: '700' },
+  progress: { fontSize: 14, fontWeight: '700', marginBottom: 2 },
   card: { borderRadius: UI.radiusLg },
   cardSurface: { borderWidth: 1 },
   cardShadow: {
@@ -365,10 +410,10 @@ const styles = StyleSheet.create({
     elevation: 6,
   },
   input: {
-    minHeight: 140,
+    minHeight: 172,
     borderWidth: 1,
     borderRadius: UI.radius,
-    padding: 12,
+    padding: 14,
     fontSize: 16,
     lineHeight: 24,
   },

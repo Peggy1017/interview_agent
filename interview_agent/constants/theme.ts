@@ -3,7 +3,20 @@
  * There are many other ways to style your app. For example, [Nativewind](https://www.nativewind.dev/), [Tamagui](https://tamagui.dev/), [unistyles](https://reactnativeunistyles.vercel.app), etc.
  */
 
-import { Platform } from 'react-native';
+import { Platform, type TextStyle } from 'react-native';
+
+/** 文源宋体 可变版（Web 由 `app/global.css` 从 ZeoSeven CDN 加载；原生未注册该字体会回退系统字体） */
+export const APP_FONT_FAMILY = 'WenYuan Serif SC VF';
+
+/** 供 StyleSheet / TextInput 等与 ThemedText 对齐 */
+export const appFontStyle = { fontFamily: APP_FONT_FAMILY, fontWeight: 'normal' as const };
+
+/** 顶栏品牌名「面面小智」：首页、登录、注册共用，与 AppHeader `titleStyle` 搭配 */
+export const brandHeaderTitleStyle: TextStyle = {
+  fontSize: 28,
+  lineHeight: 34,
+  fontWeight: '700',
+};
 
 // Ruijie-like tech blue
 const tintColorLight = '#1677FF';
@@ -51,27 +64,27 @@ export const UI = {
   },
 };
 
+const stack = (fallback: string) => `"${APP_FONT_FAMILY}", ${fallback}`;
+
 export const Fonts = Platform.select({
   ios: {
-    /** iOS `UIFontDescriptorSystemDesignDefault` */
-    sans: 'system-ui',
-    /** iOS `UIFontDescriptorSystemDesignSerif` */
-    serif: 'ui-serif',
-    /** iOS `UIFontDescriptorSystemDesignRounded` */
-    rounded: 'ui-rounded',
-    /** iOS `UIFontDescriptorSystemDesignMonospaced` */
+    sans: APP_FONT_FAMILY,
+    serif: APP_FONT_FAMILY,
+    rounded: APP_FONT_FAMILY,
     mono: 'ui-monospace',
   },
   default: {
-    sans: 'normal',
-    serif: 'serif',
-    rounded: 'normal',
+    sans: APP_FONT_FAMILY,
+    serif: APP_FONT_FAMILY,
+    rounded: APP_FONT_FAMILY,
     mono: 'monospace',
   },
   web: {
-    sans: "system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif",
-    serif: "Georgia, 'Times New Roman', serif",
-    rounded: "'SF Pro Rounded', 'Hiragino Maru Gothic ProN', Meiryo, 'MS PGothic', sans-serif",
-    mono: "SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace",
+    sans: stack(
+      "system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif",
+    ),
+    serif: stack("Georgia, 'Times New Roman', serif"),
+    rounded: stack("'SF Pro Rounded', 'Hiragino Maru Gothic ProN', Meiryo, 'MS PGothic', sans-serif"),
+    mono: stack("SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace"),
   },
 });

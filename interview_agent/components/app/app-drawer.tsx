@@ -44,7 +44,7 @@ export function AppDrawer(props: {
         styles.item,
         { backgroundColor: pressed ? 'rgba(0,0,0,0.06)' : 'transparent' },
       ]}>
-      <IconSymbol name={it.icon} size={18} color={text} />
+      <IconSymbol name={it.icon} size={20} color={text} />
       <ThemedText style={styles.itemText}>{it.label}</ThemedText>
     </Pressable>
   );
@@ -130,13 +130,15 @@ const styles = StyleSheet.create({
   },
   divider: { height: StyleSheet.hairlineWidth, width: '100%', marginTop: 4 },
   sectionsWrap: { gap: 18 },
-  sectionBlock: { gap: 6 },
+  sectionBlock: { gap: 8 },
   sectionLabel: {
-    fontSize: 12,
-    fontWeight: '600',
-    letterSpacing: 0.3,
-    color: '#94a3b8',
+    fontSize: 17,
+    lineHeight: 22,
+    fontWeight: '800',
+    letterSpacing: 0.4,
+    color: '#64748b',
     paddingHorizontal: 10,
+    marginTop: 2,
   },
   itemList: { gap: 4 },
   item: {
@@ -147,5 +149,5 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     borderRadius: UI.radius,
   },
-  itemText: { fontSize: 16, fontWeight: '600' },
+  itemText: { fontSize: 15, lineHeight: 20, fontWeight: '600' },
 });

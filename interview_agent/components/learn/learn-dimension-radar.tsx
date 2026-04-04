@@ -3,6 +3,7 @@ import { StyleSheet, View } from 'react-native';
 import Svg, { Circle, Line, Polygon, Text as SvgText, TSpan } from 'react-native-svg';
 
 import { ThemedText } from '@/components/themed-text';
+import { APP_FONT_FAMILY } from '@/constants/theme';
 
 type Axis = { label: string; score: number };
 
@@ -113,7 +114,8 @@ export function LearnDimensionRadar({
         x={p.x}
         y={p.y}
         textAnchor="middle"
-        alignmentBaseline="middle">
+        alignmentBaseline="middle"
+        fontFamily={APP_FONT_FAMILY}>
         <TSpan x={p.x} dy={compact ? -6 : -8} fill={labelFill} fontSize={fsLabel} fontWeight="600">
           {labelText}
         </TSpan>

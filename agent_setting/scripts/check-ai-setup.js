@@ -10,11 +10,34 @@ const prompts = require('../lib/prompts');
 const { buildInterviewContext } = require('../lib/aiContext');
 const llm = require('../lib/llm');
 
+const REQUIRED_PROMPTS = [
+  'interview-coach-shared',
+  'interview-coach-web',
+  'interview-coach-java',
+  'feedback',
+  'feedback-fallback-shared',
+  'feedback-web',
+  'feedback-java',
+  'learn-practice-formula-shared',
+  'learn-practice-grade-shared',
+  'learn-practice-grade-web',
+  'learn-practice-grade-java',
+  'learn-practice-questions-shared',
+  'learn-practice-questions-web',
+  'learn-practice-questions-java',
+  'learn-practice-summary',
+];
+
 (async () => {
   try {
     const cfg = knowledge.getStatsSync();
     const files = await knowledge.getIndexedFiles();
     const names = await prompts.listPromptNames();
+    const nameSet = new Set(names.map((f) => f.replace(/\.md$/i, '')));
+    const missing = REQUIRED_PROMPTS.filter((n) => !nameSet.has(n));
+    if (missing.length) {
+      throw new Error(`缺少必选提示词: ${missing.join(', ')}`);
+    }
     console.log('[knowledge]', { root: cfg.root, indexed: files.length, extensions: cfg.extensions });
     console.log('[prompts]', names.length ? names.join(', ') : '(none)');
     const ctx = await buildInterviewContext({

@@ -1,9 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Image } from 'expo-image';
-import { Pressable, ScrollView, StyleSheet, View, useWindowDimensions } from 'react-native';
+import { Alert, Pressable, ScrollView, StyleSheet, View, useWindowDimensions } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
-import { AppDrawer } from '@/components/app/app-drawer';
+import { AppDrawer, type DrawerItem } from '@/components/app/app-drawer';
 import { AppHeader } from '@/components/app/app-header';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
@@ -11,10 +11,11 @@ import { AppButton } from '@/components/ui/button';
 import { Card, CardBody, CardHeader } from '@/components/ui/card';
 import { IconSymbol } from '@/components/ui/icon-symbol';
 import { getApiBaseUrl } from '@/constants/api';
-import { Colors, UI } from '@/constants/theme';
+import { brandHeaderTitleStyle, Colors, UI } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import {
   averageRecentCompletedScoresForRole,
+  countCompletedConversationsForRole,
   fetchInterviewConversations,
   getInterviewResumeParams,
 } from '@/lib/api/interviews';
@@ -43,7 +44,8 @@ export default function HomeScreen() {
   const [targetRoleId, setTargetRoleId] = useState<RoleId>('java_backend');
   const [targetRoleName, setTargetRoleName] = useState<string>('Java 后端工程师');
   const [recentScoreLabel, setRecentScoreLabel] = useState<string>('—');
-  const [unfinishedCount, setUnfinishedCount] = useState<number | null>(null);
+  /** 目标岗位下已完成面试场数 */
+  const [completedForTargetRole, setCompletedForTargetRole] = useState<number | null>(null);
   const [avatarUri, setAvatarUri] = useState<string | null>(null);
 
   const interviewNavLock = useRef(false);
@@ -95,7 +97,7 @@ export default function HomeScreen() {
     const uid = (await getUsername())?.trim();
     if (!base || !uid) {
       setRecentScoreLabel('—');
-      setUnfinishedCount(null);
+      setCompletedForTargetRole(null);
       return;
     }
 
@@ -106,8 +108,7 @@ export default function HomeScreen() {
 
     try {
       const list = await fetchInterviewConversations(uid);
-      const unfinished = list.filter((c) => c.completed !== true).length;
-      setUnfinishedCount(unfinished);
+      setCompletedForTargetRole(countCompletedConversationsForRole(list, scoreRole));
       const recent = averageRecentCompletedScoresForRole(list, scoreRole, 3);
       if (recent != null) {
         const rounded = Number.isInteger(recent) ? String(recent) : String(Math.round(recent * 10) / 10);
@@ -117,7 +118,7 @@ export default function HomeScreen() {
       }
     } catch {
       setRecentScoreLabel('—');
-      setUnfinishedCount(null);
+      setCompletedForTargetRole(null);
     }
   }, []);
 
@@ -140,31 +141,52 @@ export default function HomeScreen() {
   );
 
   const drawerItems = useMemo(
-    () => [
-      { key: 'home', label: '首页', icon: 'house.fill' as const, onPress: () => router.replace('/home') },
-      { key: 'roles', label: '岗位选择', icon: 'briefcase.fill' as const, onPress: () => router.push('/roles') },
-      { key: 'start', label: '开始面试', icon: 'play.fill' as const, onPress: () => router.push('/roles') },
-      { key: 'history', label: '历史记录', icon: 'chart.line.uptrend.xyaxis' as const, onPress: () => router.push('/history') },
-      { key: 'growth', label: '能力总评', icon: 'paperplane.fill' as const, onPress: () => router.push('/growth') },
-      { key: 'learn', label: '个性化提升', icon: 'paperclip' as const, onPress: () => router.push('/learn') },
-      { key: 'profile', label: '个人中心', icon: 'person.crop.circle.fill' as const, onPress: () => router.push('/profile') },
+    (): DrawerItem[] => [
+      { key: 'home', label: '首页', icon: 'house.fill', onPress: () => router.replace('/home') },
+      { key: 'roles', label: '岗位选择', icon: 'briefcase.fill', onPress: () => router.push('/roles') },
+      { key: 'start', label: '开始面试', icon: 'play.fill', onPress: () => router.push('/roles') },
+      { key: 'history', label: '历史记录', icon: 'chart.line.uptrend.xyaxis', onPress: () => router.push('/history') },
+      { key: 'growth', label: '能力总评', icon: 'paperplane.fill', onPress: () => router.push('/growth') },
+      { key: 'learn', label: '个性化提升', icon: 'paperclip', onPress: () => router.push('/learn') },
+      { key: 'profile', label: '个人中心', icon: 'person.crop.circle.fill', onPress: () => router.push('/profile') },
     ],
     [router],
   );
 
   const drawerSections = useMemo(() => {
-    const wrap = <T extends (typeof drawerItems)[number]>(it: T) => ({
+    const wrap = (it: DrawerItem) => ({
       ...it,
       onPress: () => {
         setDrawerOpen(false);
         it.onPress();
       },
     });
+    const serviceRows: DrawerItem[] = [
+      {
+        key: 'settings',
+        label: '设置',
+        icon: 'gearshape.fill',
+        onPress: () => router.push('/profile'),
+      },
+      {
+        key: 'support',
+        label: '联系客服',
+        icon: 'headphones',
+        onPress: () => {
+          Alert.alert(
+            '联系客服',
+            '如有使用问题或建议，可前往「个人中心」管理账号与面试偏好；也可通过应用商店评价留言，我们会尽快查看。',
+            [{ text: '知道了' }],
+          );
+        },
+      },
+    ];
     return [
       { title: '面试', items: drawerItems.slice(0, 4).map(wrap) },
       { title: '分析与个人', items: drawerItems.slice(4).map(wrap) },
+      { title: '服务', items: serviceRows.map(wrap) },
     ];
-  }, [drawerItems]);
+  }, [drawerItems, router]);
 
   const cardChrome = useMemo(
     () => [styles.cardSurface, { borderColor: palette.cardBorder, backgroundColor: CARD_CREAM }],
@@ -180,7 +202,7 @@ export default function HomeScreen() {
           title="面面小智"
           leading="menu"
           onPressMenu={() => setDrawerOpen(true)}
-          titleStyle={styles.homeHeaderTitle}
+          titleStyle={brandHeaderTitleStyle}
           right={
             <Pressable
               onPress={() => router.push('/profile')}
@@ -205,21 +227,23 @@ export default function HomeScreen() {
             <View style={[styles.heroStack, isWide && styles.heroStackWide]}>
               <Card style={[styles.hero, styles.cardShadow, ...cardChrome]}>
                 <CardHeader>
-                  <ThemedText type="subtitle" style={styles.homeSectionHeading}>
+                  <ThemedText type="subtitle" style={[styles.homeSectionHeading, styles.homeSectionHeadingShadow]}>
                     欢迎回来
                   </ThemedText>
-                  <ThemedText style={{ color: palette.icon }}>随时可用的AI面试教练，助你提升求职竞争力</ThemedText>
+                  <ThemedText style={[styles.homeSectionSubtitle, { color: palette.icon }]}>
+                    随时可用的AI面试教练，助你提升求职竞争力
+                  </ThemedText>
                 </CardHeader>
                 <CardBody style={{ paddingTop: 0 }}>
                   <View style={styles.personalRow}>
-                    <View style={styles.personalCell}>
+                    <View style={[styles.personalCellBase, styles.personalCellTarget]}>
                       <ThemedText style={[styles.personalLabel, { color: palette.icon }]}>目标岗位</ThemedText>
                       <ThemedText numberOfLines={2} style={[styles.personalValue, { color: palette.text }]}>
                         {targetRoleName}
                       </ThemedText>
                     </View>
                     <View style={[styles.personalDivider, { backgroundColor: palette.cardBorder }]} />
-                    <View style={styles.personalCell}>
+                    <View style={[styles.personalCellBase, styles.personalCellMetric]}>
                       <ThemedText style={[styles.personalLabel, { color: palette.icon }]}>近期得分</ThemedText>
                       <View style={styles.scoreLine}>
                         <ThemedText style={[styles.personalValue, { color: palette.text }]}>
@@ -231,30 +255,26 @@ export default function HomeScreen() {
                       </View>
                     </View>
                     <View style={[styles.personalDivider, { backgroundColor: palette.cardBorder }]} />
-                    <View style={styles.personalCell}>
-                      <ThemedText style={[styles.personalLabel, { color: palette.icon }]}>未完成面试</ThemedText>
+                    <View style={[styles.personalCellBase, styles.personalCellMetric]}>
+                      <ThemedText style={[styles.personalLabel, { color: palette.icon }]}>已完成面试</ThemedText>
                       <ThemedText style={[styles.personalValue, { color: palette.text }]}>
-                        {unfinishedCount === null ? '—' : `${unfinishedCount} 场`}
+                        {completedForTargetRole === null ? '—' : `${completedForTargetRole} 场`}
                       </ThemedText>
                     </View>
-                  </View>
-
-                  <View style={styles.heroCardActions}>
-                    <AppButton
-                      title="查看能力报告"
-                      onPress={() => router.push('/growth')}
-                      style={{ backgroundColor: QUICK_ENTRY_BLUE }}
-                    />
                   </View>
                 </CardBody>
               </Card>
 
               <Card style={[styles.card, styles.cardShadow, ...cardChrome]}>
                 <CardHeader>
-                  <ThemedText type="subtitle" style={[styles.homeSectionHeading, { color: palette.text }]}>
+                  <ThemedText
+                    type="subtitle"
+                    style={[styles.homeSectionHeading, styles.homeSectionHeadingShadow, { color: palette.text }]}>
                     岗位选择
                   </ThemedText>
-                  <ThemedText style={{ color: palette.icon }}>选择岗位进入对应题库与评估标准</ThemedText>
+                  <ThemedText style={[styles.homeSectionSubtitle, { color: palette.icon }]}>
+                    选择岗位进入对应题库与评估标准
+                  </ThemedText>
                 </CardHeader>
                 <CardBody>
                   <View style={styles.roleList}>
@@ -310,10 +330,14 @@ export default function HomeScreen() {
 
             <Card style={[styles.card, styles.cardShadow, ...cardChrome]}>
               <CardHeader>
-                <ThemedText type="subtitle" style={[styles.homeSectionHeading, { color: palette.text }]}>
+                <ThemedText
+                  type="subtitle"
+                  style={[styles.homeSectionHeading, styles.homeSectionHeadingShadow, { color: palette.text }]}>
                   快捷入口
                 </ThemedText>
-                <ThemedText style={{ color: palette.icon }}>历史、成长、提升计划一站式</ThemedText>
+                <ThemedText style={[styles.homeSectionSubtitle, { color: palette.icon }]}>
+                  历史、成长、提升计划一站式
+                </ThemedText>
               </CardHeader>
               <CardBody>
                 <View style={styles.quickGrid}>
@@ -386,21 +410,29 @@ const styles = StyleSheet.create({
     elevation: 10,
   },
   hero: { borderRadius: UI.radiusLg, flexGrow: 1, minWidth: 360 },
-  /** 与原卡片大标题一致（与顶栏「面面小智」字号对调） */
-  homeHeaderTitle: { fontSize: 28, lineHeight: 34, fontWeight: '700' },
   /** 与原顶栏标题一致（20 / subtitle） */
   homeSectionHeading: { lineHeight: 24 },
+  /** 区块标题轻微阴影，增强层次（奶油底上略压深边） */
+  homeSectionHeadingShadow: {
+    textShadowColor: 'rgba(15, 23, 42, 0.22)',
+    textShadowOffset: { width: 0, height: 1.5 },
+    textShadowRadius: 3,
+  },
+  /** 区块标题下灰色说明：略小于正文 */
+  homeSectionSubtitle: { fontSize: 13, lineHeight: 20 },
   personalRow: {
     flexDirection: 'row',
     alignItems: 'stretch',
     paddingVertical: 4,
   },
-  personalCell: { flex: 1, minWidth: 0, gap: 6, justifyContent: 'center' },
+  /** 三列宽 3 : 2 : 2 */
+  personalCellBase: { minWidth: 0, gap: 6, justifyContent: 'center' },
+  personalCellTarget: { flex: 3 },
+  personalCellMetric: { flex: 2 },
   personalDivider: { width: StyleSheet.hairlineWidth, marginHorizontal: 8 },
   personalLabel: { fontSize: 12, fontWeight: '600' },
   personalValue: { fontSize: 16, fontWeight: '800' },
   scoreLine: { flexDirection: 'row', alignItems: 'baseline', flexWrap: 'wrap' },
-  heroCardActions: { flexDirection: 'row', gap: 10, flexWrap: 'wrap', marginTop: 12 },
   roleList: { gap: 10 },
   /** 上：文案 + 进入面试；下：整行标签（避免与按钮同列被裁切） */
   roleRow: {

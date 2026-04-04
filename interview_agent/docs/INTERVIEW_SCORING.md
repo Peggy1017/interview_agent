@@ -6,7 +6,7 @@
 
 ### 1. 只改提示词（最快）
 
-**综合打分口径（技术约 90%）** 已集中在后端 **`agent_setting/prompts/feedback.md`**，并在面试 **收尾轮**（`interviewCompleted`）由服务端自动并入系统提示词。
+**综合打分口径（技术五维合计 80%，非技术五维合计 20%）** 已集中在后端 **`agent_setting/prompts/feedback.md`**（Java/Web 专场见 `feedback-java.md` / `feedback-web.md`），并在面试 **收尾轮**（`interviewCompleted`）由服务端自动并入系统提示词。
 
 仍可编辑 `agent_setting/prompts/interview-coach.md` 约定对话行为；即时点评与收尾格式例如：
 

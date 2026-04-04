@@ -2,23 +2,26 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Image } from 'expo-image';
 import {
   ActivityIndicator,
+  Alert,
   Animated,
   Easing,
   FlatList,
   Keyboard,
+  Modal,
   Platform,
   Pressable,
   ScrollView,
   StyleSheet,
-  TextInput,
   View,
   useWindowDimensions,
 } from 'react-native';
 import { Audio } from 'expo-av';
+import * as Linking from 'expo-linking';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { AppHeader } from '@/components/app/app-header';
 import { ThemedText } from '@/components/themed-text';
+import { ThemedTextInput } from '@/components/themed-text-input';
 import { ThemedView } from '@/components/themed-view';
 import { AppButton } from '@/components/ui/button';
 import { FormattedFeedbackText } from '@/components/ui/formatted-feedback-text';
@@ -27,6 +30,7 @@ import { Colors, UI } from '@/constants/theme';
 import { useAudioRecorder } from '@/hooks/use-audio-recorder';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { getApiBaseUrl, getDefaultAiId } from '@/constants/api';
+import { extractInterviewDocument } from '@/lib/api/interview-document';
 import { streamInterviewAssistantReply, streamInterviewVoiceReply } from '@/lib/agent/interview-agent';
 import { getAvatarUrl, getInterviewPrefs, getUsername } from '@/lib/auth/session';
 import type { ChatMessage } from '@/lib/chat/types';
@@ -36,7 +40,6 @@ import {
   buildNextAssistantTurn,
   createInitialEngineState,
   getInterviewPhaseForApi,
-  MAX_MAIN_ROUNDS,
   type EngineState,
 } from '@/lib/interview/engine';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
@@ -46,11 +49,18 @@ const CARD_CREAM = '#FFFBF5';
 const MIC_BLUE = '#6EB0F8';
 const AGENT_AVATAR = require('@/logo/agent_picture.jpg');
 
-const QUICK_PHRASES = [
+const QUICK_PHRASES_ZH = [
   '好的，我补充一下：',
   '我的理解是…',
   '请再详细说明一下考查点',
   '谢谢面试官，我准备好了',
+];
+
+const QUICK_PHRASES_EN = [
+  'Let me add: ',
+  'My understanding is…',
+  'Could you clarify what you are looking for?',
+  'Thank you—I am ready.',
 ];
 
 type MessageRow = {
@@ -59,6 +69,8 @@ type MessageRow = {
   content: string;
   thinking?: string;
   voice?: { uri: string; durationMs?: number };
+  /** 上传的 PDF/Word，与 ChatMessage.attachment 对应 */
+  document?: { uri: string; name: string; mimeType?: string };
 };
 
 type InterviewTabMeta = {
@@ -83,8 +95,9 @@ function interviewTabLabel(t: InterviewTabMeta, all: InterviewTabMeta[]): string
   return `${name}（${i}）`;
 }
 
-/** AI 等待回复时的三点呼吸动画 */
-function ThinkingDots({ color }: { color: string }) {
+/** AI 等待回复时的三点呼吸动画（与个人中心「面试偏好 · 语言」一致） */
+function ThinkingDots({ color, interviewLang }: { color: string; interviewLang?: 'zh' | 'en' }) {
+  const label = interviewLang === 'en' ? 'Thinking' : '正在思考';
   const o1 = useRef(new Animated.Value(0.35)).current;
   const o2 = useRef(new Animated.Value(0.35)).current;
   const o3 = useRef(new Animated.Value(0.35)).current;
@@ -111,7 +124,7 @@ function ThinkingDots({ color }: { color: string }) {
   }, [o1, o2, o3]);
   return (
     <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-      <ThemedText style={{ color, fontSize: 14 }}>正在思考</ThemedText>
+      <ThemedText style={{ color, fontSize: 14 }}>{label}</ThemedText>
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
         {[o1, o2, o3].map((v, i) => (
           <Animated.View
@@ -136,6 +149,42 @@ function paramFirst(v: string | string[] | undefined): string | undefined {
   return typeof s === 'string' && s.length > 0 ? s : undefined;
 }
 
+/** 与 uploadResumeOrSelfIntroDoc 中 header 结束语一致，用于拆分「提取正文」展示 */
+const DOC_BODY_SEP_ZH = '请一并综合理解。\n\n';
+const DOC_BODY_SEP_EN = 'combine both.\n\n';
+
+function splitUploadedDocumentBody(content: string): string | null {
+  let idx = content.indexOf(DOC_BODY_SEP_ZH);
+  if (idx !== -1) {
+    const body = content.slice(idx + DOC_BODY_SEP_ZH.length).trim();
+    return body.length > 0 ? body : null;
+  }
+  idx = content.indexOf(DOC_BODY_SEP_EN);
+  if (idx !== -1) {
+    const body = content.slice(idx + DOC_BODY_SEP_EN.length).trim();
+    return body.length > 0 ? body : null;
+  }
+  return null;
+}
+
+async function openInterviewDocumentFile(uri: string): Promise<void> {
+  if (Platform.OS === 'web') {
+    if (typeof window !== 'undefined') {
+      window.open(uri, '_blank', 'noopener,noreferrer');
+    }
+    return;
+  }
+  try {
+    if (await Linking.canOpenURL(uri)) {
+      await Linking.openURL(uri);
+      return;
+    }
+  } catch {
+    /* ignore */
+  }
+  Alert.alert('无法打开文件', '请使用系统文件管理器打开该文档，或重新上传。');
+}
+
 export default function InterviewScreen() {
   const router = useRouter();
   /** expo-router 的 router 引用可能每帧变化；若放进 useCallback 依赖会导致 effect 死循环 */
@@ -147,6 +196,8 @@ export default function InterviewScreen() {
   const conversationIdParam = paramFirst(params.conversationId);
   /** 从历史「已完成」进入：只读浏览对话，引擎视为已结束 */
   const historyCompleteParam = paramFirst(params.historyComplete) === '1';
+  /** 仅展示历史对话与本场报告，无输入、无多标签、无新对话 */
+  const readOnlyHistoryView = historyCompleteParam;
   const role = getRole(roleId);
 
   const colorScheme = useColorScheme();
@@ -154,6 +205,7 @@ export default function InterviewScreen() {
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
   const isWide = width >= 980;
+  const showWideChrome = isWide && !readOnlyHistoryView;
 
   const recorder = useAudioRecorder();
   const listRef = useRef<FlatList<MessageRow>>(null);
@@ -192,7 +244,18 @@ export default function InterviewScreen() {
   /** 用 Keyboard 事件抬升底部，避免 RN KeyboardAvoidingView + padding 与 onLayout 互相触发 → 死循环 */
   const [keyboardPad, setKeyboardPad] = useState(0);
 
+  /** 模型 JSON 中 answerRelevance=off_topic 的累计次数；>3 次弹出「请集中注意力」 */
+  const offTopicAnswerCountRef = useRef(0);
+  const [focusModalVisible, setFocusModalVisible] = useState(false);
+  const [focusModalLang, setFocusModalLang] = useState<'zh' | 'en'>('zh');
+  const [docExtractModal, setDocExtractModal] = useState<{ fileName: string; body: string } | null>(null);
+
   const append = useCallback((msg: ChatMessage) => setMessages((p) => [...p, msg]), []);
+
+  useEffect(() => {
+    offTopicAnswerCountRef.current = 0;
+    setFocusModalVisible(false);
+  }, [activeKey]);
 
   const rows: MessageRow[] = useMemo(
     () =>
@@ -202,6 +265,14 @@ export default function InterviewScreen() {
         content: m.content,
         thinking: m.thinking,
         voice: m.voice,
+        document:
+          m.attachment?.kind === 'document'
+            ? {
+                uri: m.attachment.uri,
+                name: m.attachment.name,
+                ...(m.attachment.mimeType ? { mimeType: m.attachment.mimeType } : {}),
+              }
+            : undefined,
       })),
     [messages]
   );
@@ -268,14 +339,51 @@ export default function InterviewScreen() {
     });
   }, [scrollToEnd]);
 
+  const streamBubbleOpacity = useRef(new Animated.Value(1)).current;
+  const streamFadeStartedRef = useRef(false);
+  const [streamingAssistantId, setStreamingAssistantId] = useState<string | null>(null);
+
+  const kickStreamFadeIfNeeded = useCallback(
+    (chunk: string) => {
+      if (!chunk) return;
+      if (streamFadeStartedRef.current) return;
+      streamFadeStartedRef.current = true;
+      streamBubbleOpacity.setValue(0);
+      requestAnimationFrame(() => {
+        Animated.timing(streamBubbleOpacity, {
+          toValue: 1,
+          duration: 360,
+          easing: Easing.out(Easing.cubic),
+          useNativeDriver: true,
+        }).start();
+      });
+    },
+    [streamBubbleOpacity],
+  );
+
+  const resetStreamBubbleFade = useCallback(() => {
+    streamFadeStartedRef.current = false;
+    setStreamingAssistantId(null);
+    streamBubbleOpacity.stopAnimation();
+    streamBubbleOpacity.setValue(1);
+  }, [streamBubbleOpacity]);
+
   useEffect(() => {
     getUsername().then((u) => setUserId(u?.trim() || 'guest'));
   }, []);
 
   const [userAvatarUri, setUserAvatarUri] = useState<string | null>(null);
+  /** 与个人中心「面试偏好 · 语言」同步，快捷短语与中英文输入一致 */
+  const [composerInterviewLang, setComposerInterviewLang] = useState<'zh' | 'en'>('zh');
+  const quickPhrasesList = useMemo(
+    () => (composerInterviewLang === 'en' ? QUICK_PHRASES_EN : QUICK_PHRASES_ZH),
+    [composerInterviewLang],
+  );
+
   useFocusEffect(
     useCallback(() => {
       void getAvatarUrl().then((u) => setUserAvatarUri(u?.trim() && u.trim().length > 0 ? u.trim() : null));
+      void getInterviewPrefs().then((p) => setComposerInterviewLang(p.interviewLanguage === 'en' ? 'en' : 'zh'));
       return () => {
         void stopVoicePlayback();
       };
@@ -316,9 +424,10 @@ export default function InterviewScreen() {
     conversationIdRef.current = null;
     const prefs = await getInterviewPrefs();
     const { state, assistantText } = buildNextAssistantTurn({
-      state: createInitialEngineState(rid),
+      state: createInitialEngineState(rid, prefs.interviewRounds),
       chatHistory: [],
       feedbackMode: prefs.feedbackMode,
+      interviewLanguage: prefs.interviewLanguage,
     });
     const msgs: ChatMessage[] = [
       { id: mkId(), role: 'assistant', content: assistantText, createdAt: Date.now() },
@@ -425,7 +534,7 @@ export default function InterviewScreen() {
     activeKeyRef.current = key;
 
     if (conversationIdParam) {
-      setTabs([{ key, title: '历史会话', conversationId: conversationIdParam, roleId }]);
+      setTabs([{ key, title: role.name, conversationId: conversationIdParam, roleId }]);
       setInitializing(true);
       conversationIdRef.current = conversationIdParam;
       let cancelled = false;
@@ -439,6 +548,7 @@ export default function InterviewScreen() {
           return;
         }
         const uid = (await getUsername())?.trim() || 'guest';
+        const prefsForHistory = await getInterviewPrefs();
         try {
           const url = `${base}/api/interviews/conversations/${encodeURIComponent(conversationIdParam)}/messages?userId=${encodeURIComponent(uid)}`;
           const res = await fetch(url);
@@ -463,8 +573,11 @@ export default function InterviewScreen() {
             createdAt: m.createdAt ? new Date(m.createdAt).getTime() : Date.now(),
           }));
           const eng = historyCompleteParam
-            ? ({ ...createInitialEngineState(rid), stage: 'closing_done' as const } satisfies EngineState)
-            : createInitialEngineState(rid);
+            ? ({
+                ...createInitialEngineState(rid, prefsForHistory.interviewRounds),
+                stage: 'closing_done' as const,
+              } satisfies EngineState)
+            : createInitialEngineState(rid, prefsForHistory.interviewRounds);
           setMessages(msgs);
           setEngine(eng);
           engineRef.current = eng;
@@ -500,64 +613,16 @@ export default function InterviewScreen() {
     return () => cancelAnimationFrame(id);
   }, [initializing, messages.length, scrollToEnd]);
 
-  const ensureMediaPermForImagePicker = useCallback(async () => {
-    try {
-      const mod: any = await import('expo-image-picker');
-      const perm = await mod.requestMediaLibraryPermissionsAsync();
-      if (!perm.granted) throw new Error('Photo permission denied.');
-      return mod;
-    } catch (e: any) {
-      throw new Error(
-        e?.message?.includes('Cannot find module')
-          ? '未安装图片选择依赖：请先运行 `npx expo install expo-image-picker`'
-          : e?.message ?? 'Failed to initialize image picker.'
-      );
-    }
-  }, []);
-
-  const pickPhoto = useCallback(async () => {
-    try {
-      const ImagePicker: any = await ensureMediaPermForImagePicker();
-      const result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ImagePicker.MediaTypeOptions.Images, quality: 0.9 });
-      if (result.canceled) return;
-      const uri = result.assets?.[0]?.uri;
-      if (!uri) return;
-      append({ id: mkId(), role: 'user', content: `（上传占位）已选择照片：${uri}`, createdAt: Date.now() });
-      setIsPlusOpen(false);
-      scrollToEnd();
-    } catch (e: any) {
-      append({ id: mkId(), role: 'assistant', content: `选择照片失败：${e?.message ?? 'Unknown error'}`, createdAt: Date.now() });
-    }
-  }, [append, ensureMediaPermForImagePicker, scrollToEnd]);
-
-  const pickFile = useCallback(async () => {
-    try {
-      let DocumentPicker: any;
-      try {
-        DocumentPicker = await import('expo-document-picker');
-      } catch {
-        throw new Error('未安装文件选择依赖：请先运行 `npx expo install expo-document-picker`');
-      }
-      const result = await DocumentPicker.getDocumentAsync({ copyToCacheDirectory: true, multiple: false });
-      if (result.canceled) return;
-      const asset = result.assets?.[0];
-      if (!asset?.uri) return;
-      append({ id: mkId(), role: 'user', content: `（上传占位）已选择文件：${asset.name ?? ''} ${asset.uri}`, createdAt: Date.now() });
-      setIsPlusOpen(false);
-      scrollToEnd();
-    } catch (e: any) {
-      append({ id: mkId(), role: 'assistant', content: `选择文件失败：${e?.message ?? 'Unknown error'}`, createdAt: Date.now() });
-    }
-  }, [append, scrollToEnd]);
-
   const nextTurn = useCallback(
     async (updatedMessages: ChatMessage[]) => {
       const prefs = await getInterviewPrefs();
       const feedbackMode = prefs.feedbackMode;
+      const interviewLanguage = prefs.interviewLanguage;
       const { state: nextState, assistantText } = buildNextAssistantTurn({
         state: engine,
         chatHistory: updatedMessages,
         feedbackMode,
+        interviewLanguage,
       });
       setEngine(nextState);
 
@@ -569,6 +634,9 @@ export default function InterviewScreen() {
         createdAt: Date.now(),
       };
       append(placeholder);
+      streamFadeStartedRef.current = false;
+      streamBubbleOpacity.setValue(1);
+      setStreamingAssistantId(assistantId);
 
       // 后端 SSE：/api/ai/chat/stream 流式正文 + 可选 thinking；失败回退非流式或本地引擎文案。
       try {
@@ -583,15 +651,19 @@ export default function InterviewScreen() {
             interviewCompleted: nextState.stage === 'closing_done',
             interviewPhase: getInterviewPhaseForApi(nextState),
             feedbackMode,
+            interviewLanguage,
+            mainRoundLimit: nextState.mainRoundLimit,
           },
           {
             onDelta: (chunk) => {
+              kickStreamFadeIfNeeded(chunk);
               setMessages((prev) =>
                 prev.map((m) => (m.id === assistantId ? { ...m, content: m.content + chunk } : m)),
               );
               scheduleScrollToEnd();
             },
             onThinking: (chunk) => {
+              kickStreamFadeIfNeeded(chunk);
               setMessages((prev) =>
                 prev.map((m) =>
                   m.id === assistantId ? { ...m, thinking: (m.thinking ?? '') + chunk } : m,
@@ -614,16 +686,62 @@ export default function InterviewScreen() {
             prev.map((m) => (m.id === assistantId ? { ...m, content: result.text } : m)),
           );
         }
+        // 是否结案仅由本地引擎与 interviewCompleted 请求标志决定；勿信模型行末 JSON 的 status，避免五段未跑完就出现「本场报告」。
+        if (!readOnlyHistoryView && nextState.stage !== 'closing_done') {
+          const ar = result.answerRelevance;
+          if (ar === 'off_topic') {
+            offTopicAnswerCountRef.current += 1;
+            if (offTopicAnswerCountRef.current > 3) {
+              setFocusModalLang(prefs.interviewLanguage === 'en' ? 'en' : 'zh');
+              setFocusModalVisible(true);
+            }
+          } else if (ar === 'on_topic') {
+            offTopicAnswerCountRef.current = 0;
+          }
+        }
       } catch {
         setMessages((prev) =>
           prev.map((m) => (m.id === assistantId ? { ...m, content: assistantText } : m)),
         );
       } finally {
+        resetStreamBubbleFade();
         scrollToEnd();
       }
     },
-    [append, engine, roleId, scheduleScrollToEnd, scrollToEnd, userId]
+    [
+      append,
+      engine,
+      kickStreamFadeIfNeeded,
+      readOnlyHistoryView,
+      resetStreamBubbleFade,
+      roleId,
+      scheduleScrollToEnd,
+      scrollToEnd,
+      userId,
+    ]
   );
+
+  const continueFocusInterview = useCallback(() => {
+    setFocusModalVisible(false);
+    offTopicAnswerCountRef.current = 0;
+  }, []);
+
+  const exitInterviewFromFocusModal = useCallback(async () => {
+    setFocusModalVisible(false);
+    offTopicAnswerCountRef.current = 0;
+    if (readOnlyHistoryView || engineRef.current.stage === 'closing_done') return;
+    setIsSending(true);
+    setDraft('');
+    const userMsg: ChatMessage = { id: mkId(), role: 'user', content: '结束面试', createdAt: Date.now() };
+    const updated = [...messagesRef.current, userMsg];
+    setMessages(updated);
+    scrollToEnd();
+    try {
+      await nextTurn(updated);
+    } finally {
+      setIsSending(false);
+    }
+  }, [readOnlyHistoryView, nextTurn, scrollToEnd]);
 
   const sendText = useCallback(
     async (text: string, audioDurationMs?: number) => {
@@ -654,11 +772,119 @@ export default function InterviewScreen() {
     [isSending, messages, nextTurn, scrollToEnd]
   );
 
+  /** PDF / Word：服务端提取正文后作为用户消息发起一轮对话 */
+  const uploadResumeOrSelfIntroDoc = useCallback(async () => {
+    if (readOnlyHistoryView || engine.stage === 'closing_done' || isSending || initializing) return;
+    const apiBase = getApiBaseUrl();
+    if (!apiBase) {
+      append({
+        id: mkId(),
+        role: 'assistant',
+        content: '未配置 EXPO_PUBLIC_API_BASE_URL，无法上传文档。',
+        createdAt: Date.now(),
+      });
+      setIsPlusOpen(false);
+      return;
+    }
+    let DocumentPicker: typeof import('expo-document-picker');
+    try {
+      DocumentPicker = await import('expo-document-picker');
+    } catch {
+      append({
+        id: mkId(),
+        role: 'assistant',
+        content: '未安装 expo-document-picker，请运行 npx expo install expo-document-picker',
+        createdAt: Date.now(),
+      });
+      setIsPlusOpen(false);
+      return;
+    }
+    const result = await DocumentPicker.getDocumentAsync({
+      copyToCacheDirectory: true,
+      multiple: false,
+      type: [
+        'application/pdf',
+        'application/msword',
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      ],
+    });
+    if (result.canceled) return;
+    const asset = result.assets?.[0];
+    if (!asset?.uri) return;
+    const name = asset.name || 'document.pdf';
+    const lower = name.toLowerCase();
+    if (!lower.endsWith('.pdf') && !lower.endsWith('.doc') && !lower.endsWith('.docx')) {
+      append({
+        id: mkId(),
+        role: 'assistant',
+        content: '仅支持 PDF 与 Word，请选择 .pdf、.doc 或 .docx。',
+        createdAt: Date.now(),
+      });
+      setIsPlusOpen(false);
+      return;
+    }
+    setIsPlusOpen(false);
+    setIsSending(true);
+    setHint('正在上传并解析文档…');
+    try {
+      const { text, fileName } = await extractInterviewDocument({
+        apiBase,
+        uri: asset.uri,
+        name,
+        mimeType: asset.mimeType ?? null,
+      });
+      setHint(null);
+      const prefs = await getInterviewPrefs();
+      const lang = prefs.interviewLanguage === 'en' ? 'en' : 'zh';
+      const header =
+        lang === 'en'
+          ? `[Candidate uploaded file: ${fileName}] Below is text extracted on the server. Use it in the self-introduction phase; if they also speak, combine both.\n\n`
+          : `【候选人上传文件：${fileName}】下列为服务端从 PDF/Word 提取的正文。自我介绍环节可据此提问或追问；若候选人另有口述，请一并综合理解。\n\n`;
+      const userMsg: ChatMessage = {
+        id: mkId(),
+        role: 'user',
+        content: `${header}${text}`,
+        createdAt: Date.now(),
+        attachment: {
+          kind: 'document',
+          uri: asset.uri,
+          name,
+          ...(asset.mimeType ? { mimeType: asset.mimeType } : {}),
+        },
+      };
+      const updated = [...messages, userMsg];
+      setMessages(updated);
+      scrollToEnd();
+      await nextTurn(updated);
+    } catch (e: unknown) {
+      setHint(null);
+      const msg = e instanceof Error ? e.message : String(e);
+      append({
+        id: mkId(),
+        role: 'assistant',
+        content: `文档上传或解析失败：${msg}`,
+        createdAt: Date.now(),
+      });
+    } finally {
+      setIsSending(false);
+    }
+  }, [
+    append,
+    engine.stage,
+    initializing,
+    isSending,
+    messages,
+    nextTurn,
+    readOnlyHistoryView,
+    scrollToEnd,
+  ]);
+
   const onMicPressIn = useCallback(async () => {
     setHint(null);
     if (recorder.state.status === 'error') recorder.resetError();
+    await stopVoicePlayback();
     await recorder.start();
-  }, [recorder]);
+  }, [recorder, stopVoicePlayback]);
 
   const onMicPressOut = useCallback(async () => {
     const result = await recorder.stop();
@@ -668,9 +894,15 @@ export default function InterviewScreen() {
     /** 时长以 useAudioRecorder 墙钟兜底为准，不再用不可靠的 durationMs 拦截（避免录了几秒仍提示过短） */
 
     const uriLower = result.uri.toLowerCase();
+    const isWebBlob = Platform.OS === 'web' && uriLower.startsWith('blob:');
     const isMp4ish = uriLower.includes('.mp4') || uriLower.endsWith('mp4');
-    const voiceAudioType = isMp4ish ? 'audio/mp4' : 'audio/m4a';
-    const voiceAudioName = isMp4ish ? 'recording.mp4' : 'recording.m4a';
+    /** Web：blob 实际 MIME 因浏览器而异，不传 name/type，由 streamInterviewVoiceReply 按 Blob.type 定文件名 */
+    const nativeVoiceFile =
+      isWebBlob || !isMp4ish
+        ? isWebBlob
+          ? {}
+          : { audioName: 'recording.m4a' as const, audioType: 'audio/m4a' as const }
+        : { audioName: 'recording.mp4' as const, audioType: 'audio/mp4' as const };
 
     /** 已配置后端：音频直传服务端，ASR（qwen3-asr-flash-filetrans/flash）+ 流式回复 */
     if (apiBase) {
@@ -678,6 +910,7 @@ export default function InterviewScreen() {
       setIsSending(true);
       const prefs = await getInterviewPrefs();
       const feedbackMode = prefs.feedbackMode;
+      const interviewLanguage = prefs.interviewLanguage;
       const userMsgId = mkId();
       const assistantId = mkId();
       const placeholderUser: ChatMessage = {
@@ -689,20 +922,23 @@ export default function InterviewScreen() {
       };
       append(placeholderUser);
       append({ id: assistantId, role: 'assistant', content: '', createdAt: Date.now() });
+      streamFadeStartedRef.current = false;
+      streamBubbleOpacity.setValue(1);
+      setStreamingAssistantId(assistantId);
       scrollToEnd();
 
       const { state: nextStateForCompleted } = buildNextAssistantTurn({
         state: engineRef.current,
         chatHistory: [...messagesRef.current, placeholderUser],
         feedbackMode,
+        interviewLanguage,
       });
 
       try {
         const streamResult = await streamInterviewVoiceReply(
           {
             audioUri: result.uri,
-            audioName: voiceAudioName,
-            audioType: voiceAudioType,
+            ...nativeVoiceFile,
             userId,
             conversationId: conversationIdRef.current,
             roleId,
@@ -710,15 +946,18 @@ export default function InterviewScreen() {
             interviewCompleted: nextStateForCompleted.stage === 'closing_done',
             interviewPhase: getInterviewPhaseForApi(nextStateForCompleted),
             feedbackMode,
+            interviewLanguage,
           },
           {
             onDelta: (chunk) => {
+              kickStreamFadeIfNeeded(chunk);
               setMessages((prev) =>
                 prev.map((m) => (m.id === assistantId ? { ...m, content: m.content + chunk } : m)),
               );
               scheduleScrollToEnd();
             },
             onThinking: (chunk) => {
+              kickStreamFadeIfNeeded(chunk);
               setMessages((prev) =>
                 prev.map((m) =>
                   m.id === assistantId ? { ...m, thinking: (m.thinking ?? '') + chunk } : m,
@@ -757,6 +996,7 @@ export default function InterviewScreen() {
               state: engineRef.current,
               chatHistory: withAssistant,
               feedbackMode,
+              interviewLanguage,
             });
             setEngine(ns);
             return withAssistant;
@@ -765,10 +1005,24 @@ export default function InterviewScreen() {
             state: engineRef.current,
             chatHistory: mapped,
             feedbackMode,
+            interviewLanguage,
           });
           setEngine(ns);
           return mapped;
         });
+
+        if (!readOnlyHistoryView && nextStateForCompleted.stage !== 'closing_done') {
+          const ar = streamResult.answerRelevance;
+          if (ar === 'off_topic') {
+            offTopicAnswerCountRef.current += 1;
+            if (offTopicAnswerCountRef.current > 3) {
+              setFocusModalLang(prefs.interviewLanguage === 'en' ? 'en' : 'zh');
+              setFocusModalVisible(true);
+            }
+          } else if (ar === 'on_topic') {
+            offTopicAnswerCountRef.current = 0;
+          }
+        }
 
         if (typeof result.durationMs === 'number' && result.durationMs > 0 && transcript) {
           const wpmApprox = Math.round(
@@ -788,6 +1042,7 @@ export default function InterviewScreen() {
           createdAt: Date.now(),
         });
       } finally {
+        resetStreamBubbleFade();
         setIsSending(false);
         scrollToEnd();
       }
@@ -814,7 +1069,10 @@ export default function InterviewScreen() {
     }
   }, [
     append,
+    kickStreamFadeIfNeeded,
+    readOnlyHistoryView,
     recorder,
+    resetStreamBubbleFade,
     roleId,
     scheduleScrollToEnd,
     scrollToEnd,
@@ -832,8 +1090,11 @@ export default function InterviewScreen() {
   const renderItem = useCallback(
     ({ item }: { item: MessageRow }) => {
       const isUser = item.role === 'user';
+      const extractedDocBody =
+        isUser && item.document ? splitUploadedDocumentBody(item.content) : null;
       const showTypingDots = !isUser && isSending && item.content === '';
       const thinkingPreview = !isUser && item.thinking?.trim();
+      const liveStream = !isUser && streamingAssistantId === item.id && isSending;
       const avatarSize = 40;
       const userAvatarEl =
         userAvatarUri != null ? (
@@ -874,55 +1135,106 @@ export default function InterviewScreen() {
               },
               isUser ? styles.bubbleUser : styles.bubbleAssistant,
             ]}>
-            {thinkingPreview ? (
-              <ThemedText style={[styles.thinkingText, { color: palette.icon, borderBottomColor: palette.cardBorder }]}>
-                {thinkingPreview}
-              </ThemedText>
-            ) : null}
-            {showTypingDots ? (
-              <ThinkingDots color={isUser ? '#fff' : palette.icon} />
-            ) : isUser && item.voice ? (
-              <View style={styles.voiceBubbleCol}>
-                <Pressable
-                  onPress={() => toggleUserVoicePlayback(item.id, item.voice!.uri)}
-                  style={({ pressed }) => [
-                    styles.voiceBar,
-                    {
-                      width: (() => {
-                        const sec = Math.max(1, Math.ceil((item.voice!.durationMs ?? 1000) / 1000));
-                        return Math.min(240, Math.max(96, 72 + sec * 14));
-                      })(),
-                      opacity: pressed ? 0.88 : 1,
-                    },
-                  ]}
-                  accessibilityLabel={playingVoiceId === item.id ? '暂停语音' : '播放语音'}>
-                  <IconSymbol
-                    name={playingVoiceId === item.id ? 'pause.fill' : 'play.fill'}
-                    size={18}
-                    color="#fff"
-                  />
-                  <View style={styles.voiceBarTrack}>
-                    <View style={[styles.voiceBarFakeWave, { width: '100%' }]} />
-                  </View>
-                  <ThemedText style={styles.voiceBarSec}>
-                    {Math.max(1, Math.ceil((item.voice!.durationMs ?? 1000) / 1000))}″
-                  </ThemedText>
-                </Pressable>
-                {item.content.startsWith('（识别') ? (
-                  <ThemedText style={[styles.voiceSubText, { color: 'rgba(255,255,255,0.85)' }]}>
-                    {item.content}
-                  </ThemedText>
-                ) : (
-                  <ThemedText style={[styles.voiceSubText, { color: '#fff' }]}>{item.content}</ThemedText>
-                )}
-              </View>
-            ) : isUser ? (
-              <ThemedText style={[styles.bubbleText, { color: '#fff' }]}>{item.content}</ThemedText>
+            {liveStream ? (
+              <>
+                {showTypingDots && !thinkingPreview && item.content === '' ? (
+                  <ThinkingDots color={palette.icon} interviewLang={composerInterviewLang} />
+                ) : null}
+                {thinkingPreview || item.content.length > 0 ? (
+                  <Animated.View style={{ opacity: streamBubbleOpacity }}>
+                    {thinkingPreview ? (
+                      <ThemedText
+                        style={[styles.thinkingText, { color: palette.icon, borderBottomColor: palette.cardBorder }]}>
+                        {thinkingPreview}
+                      </ThemedText>
+                    ) : null}
+                    {item.content.length > 0 ? (
+                      <FormattedFeedbackText
+                        text={item.content}
+                        style={[styles.bubbleText, { color: palette.text }]}
+                      />
+                    ) : null}
+                  </Animated.View>
+                ) : null}
+              </>
             ) : (
-              <FormattedFeedbackText
-                text={item.content}
-                style={[styles.bubbleText, { color: palette.text }]}
-              />
+              <>
+                {thinkingPreview ? (
+                  <ThemedText
+                    style={[styles.thinkingText, { color: palette.icon, borderBottomColor: palette.cardBorder }]}>
+                    {thinkingPreview}
+                  </ThemedText>
+                ) : null}
+                {showTypingDots ? (
+                  <ThinkingDots color={isUser ? '#fff' : palette.icon} interviewLang={composerInterviewLang} />
+                ) : isUser && item.document ? (
+                  <View style={styles.documentBubbleCol}>
+                    <Pressable
+                      onPress={() => void openInterviewDocumentFile(item.document!.uri)}
+                      style={({ pressed }) => [styles.documentFileRow, { opacity: pressed ? 0.88 : 1 }]}
+                      accessibilityLabel="预览上传的文件">
+                      <IconSymbol name="doc.text.fill" size={26} color="#fff" />
+                      <View style={{ flex: 1, minWidth: 0 }}>
+                        <ThemedText style={[styles.bubbleText, { color: '#fff', fontWeight: '700' }]} numberOfLines={2}>
+                          {item.document.name}
+                        </ThemedText>
+                        <ThemedText style={styles.documentHint}>点击预览文件</ThemedText>
+                      </View>
+                      <IconSymbol name="chevron.right" size={18} color="rgba(255,255,255,0.9)" />
+                    </Pressable>
+                    {extractedDocBody ? (
+                      <Pressable
+                        onPress={() =>
+                          setDocExtractModal({ fileName: item.document!.name, body: extractedDocBody })
+                        }>
+                        <ThemedText style={styles.documentLink}>查看已提取正文</ThemedText>
+                      </Pressable>
+                    ) : null}
+                  </View>
+                ) : isUser && item.voice ? (
+                  <View style={styles.voiceBubbleCol}>
+                    <Pressable
+                      onPress={() => toggleUserVoicePlayback(item.id, item.voice!.uri)}
+                      style={({ pressed }) => [
+                        styles.voiceBar,
+                        {
+                          width: (() => {
+                            const sec = Math.max(1, Math.ceil((item.voice!.durationMs ?? 1000) / 1000));
+                            return Math.min(240, Math.max(96, 72 + sec * 14));
+                          })(),
+                          opacity: pressed ? 0.88 : 1,
+                        },
+                      ]}
+                      accessibilityLabel={playingVoiceId === item.id ? '暂停语音' : '播放语音'}>
+                      <IconSymbol
+                        name={playingVoiceId === item.id ? 'pause.fill' : 'play.fill'}
+                        size={18}
+                        color="#fff"
+                      />
+                      <View style={styles.voiceBarTrack}>
+                        <View style={[styles.voiceBarFakeWave, { width: '100%' }]} />
+                      </View>
+                      <ThemedText style={styles.voiceBarSec}>
+                        {Math.max(1, Math.ceil((item.voice!.durationMs ?? 1000) / 1000))}″
+                      </ThemedText>
+                    </Pressable>
+                    {item.content.startsWith('（识别') ? (
+                      <ThemedText style={[styles.voiceSubText, { color: 'rgba(255,255,255,0.85)' }]}>
+                        {item.content}
+                      </ThemedText>
+                    ) : (
+                      <ThemedText style={[styles.voiceSubText, { color: '#fff' }]}>{item.content}</ThemedText>
+                    )}
+                  </View>
+                ) : isUser ? (
+                  <ThemedText style={[styles.bubbleText, { color: '#fff' }]}>{item.content}</ThemedText>
+                ) : (
+                  <FormattedFeedbackText
+                    text={item.content}
+                    style={[styles.bubbleText, { color: palette.text }]}
+                  />
+                )}
+              </>
             )}
           </View>
           {isUser ? <View style={styles.weChatAvatarSlot}>{userAvatarEl}</View> : null}
@@ -930,40 +1242,64 @@ export default function InterviewScreen() {
       );
     },
     [
+      composerInterviewLang,
       isSending,
       palette.cardBorder,
       palette.icon,
       palette.tint,
       palette.text,
-      userAvatarUri,
       playingVoiceId,
+      streamBubbleOpacity,
+      streamingAssistantId,
       toggleUserVoicePlayback,
+      userAvatarUri,
+      setDocExtractModal,
     ]
+  );
+
+  const focusModalCopy = useMemo(
+    () =>
+      focusModalLang === 'en'
+        ? {
+            title: 'Please stay focused on the interview.',
+            continue: 'Continue interview',
+            exit: 'Exit interview',
+            hint: 'Several recent answers seemed off-topic. Continue or end this session.',
+          }
+        : {
+            title: '请集中注意力',
+            continue: '继续面试',
+            exit: '退出面试',
+            hint: '检测到多次答非所问，请围绕面试官的问题作答；也可选择结束本场模拟面试。',
+          },
+    [focusModalLang],
   );
 
   return (
     <ThemedView style={[styles.container, { backgroundColor: CREAM_BG }]}>
       <SafeAreaView style={[styles.container, { backgroundColor: CREAM_BG }]} edges={['top']}>
         <AppHeader
-          title={role.name}
+          title={readOnlyHistoryView ? `${role.name} · 历史对话` : role.name}
           onPressMenu={() => {
             setNewTabMenuOpen(false);
             router.back();
           }}
           right={
-            <View style={styles.headerPlusWrap}>
-              <Pressable
-                onPress={() => setNewTabMenuOpen((o) => !o)}
-                hitSlop={12}
-                accessibilityLabel="新对话"
-                style={({ pressed }) => [{ opacity: pressed ? 0.7 : 1 }]}>
-                <IconSymbol name="plus" size={22} color={palette.icon} />
-              </Pressable>
-            </View>
+            readOnlyHistoryView ? undefined : (
+              <View style={styles.headerPlusWrap}>
+                <Pressable
+                  onPress={() => setNewTabMenuOpen((o) => !o)}
+                  hitSlop={12}
+                  accessibilityLabel="新对话"
+                  style={({ pressed }) => [{ opacity: pressed ? 0.7 : 1 }]}>
+                  <IconSymbol name="plus" size={22} color={palette.icon} />
+                </Pressable>
+              </View>
+            )
           }
         />
 
-        {tabs.length > 0 ? (
+        {!readOnlyHistoryView && tabs.length > 0 ? (
           <ScrollView
             horizontal
             showsHorizontalScrollIndicator={false}
@@ -999,8 +1335,8 @@ export default function InterviewScreen() {
         ) : null}
 
         <View style={[styles.container, { paddingBottom: keyboardPad, backgroundColor: CREAM_BG }]}>
-          <View style={[styles.room, isWide ? styles.roomWide : null, { backgroundColor: CREAM_BG }]}>
-            {isWide ? (
+          <View style={[styles.room, showWideChrome ? styles.roomWide : null, { backgroundColor: CREAM_BG }]}>
+            {showWideChrome ? (
               <View style={[styles.side, { borderColor: palette.cardBorder, backgroundColor: CARD_CREAM }]}>
                 <View style={styles.aiAvatar}>
                   <Image source={AGENT_AVATAR} style={StyleSheet.absoluteFillObject} contentFit="cover" />
@@ -1022,7 +1358,7 @@ export default function InterviewScreen() {
                 <FlatList
                   ref={listRef}
                   data={rows}
-                  extraData={playingVoiceId}
+                  extraData={{ playingVoiceId, streamingAssistantId, isSending }}
                   keyExtractor={(r) => r.id}
                   renderItem={renderItem}
                   style={{ backgroundColor: CREAM_BG }}
@@ -1046,12 +1382,12 @@ export default function InterviewScreen() {
                               borderColor: palette.cardBorder,
                             },
                           ]}>
-                          <ThinkingDots color={palette.icon} />
+                          <ThinkingDots color={palette.icon} interviewLang={composerInterviewLang} />
                         </View>
                       </View>
                     ) : null
                   }
-                  contentContainerStyle={styles.listContent}
+                  contentContainerStyle={[styles.listContent, readOnlyHistoryView && { paddingBottom: 8 }]}
                   keyboardShouldPersistTaps="handled"
                   /** 勿在 onLayout / onContentSizeChange 里 scrollToEnd：会触发布局↔滚动死循环（Maximum update depth） */
                 />
@@ -1064,51 +1400,71 @@ export default function InterviewScreen() {
               ) : null}
 
               {engine.stage === 'closing_done' ? (
-                <View style={[styles.hintRow, { paddingHorizontal: 16, gap: 10 }]}>
-                  <ThemedText style={{ color: palette.icon, flex: 1 }}>
-                    面试已结束。点击下方查看本场面试报告；聊天中的文字为面试官当场反馈。
-                  </ThemedText>
-                  <AppButton
-                    title="本场报告"
-                    onPress={() => {
-                      const cid = conversationIdRef.current;
-                      if (cid) {
-                        router.push({ pathname: '/report', params: { conversationId: cid, roleId } });
-                      } else {
-                        router.push('/report');
-                      }
-                    }}
-                    style={{ backgroundColor: MIC_BLUE, minWidth: 100 }}
-                  />
-                </View>
+                readOnlyHistoryView ? (
+                  <View
+                    style={[
+                      styles.readOnlyReportBar,
+                      { paddingBottom: Math.max(12, insets.bottom + 10), borderTopColor: palette.cardBorder },
+                    ]}>
+                    <AppButton
+                      title="本场报告"
+                      onPress={() => {
+                        const cid = conversationIdRef.current;
+                        if (cid) {
+                          router.push({ pathname: '/report', params: { conversationId: cid, roleId } });
+                        } else {
+                          router.push('/report');
+                        }
+                      }}
+                      style={{ backgroundColor: MIC_BLUE, alignSelf: 'stretch' }}
+                    />
+                  </View>
+                ) : (
+                  <View style={[styles.hintRow, { paddingHorizontal: 16, gap: 10 }]}>
+                    <ThemedText style={{ color: palette.icon, flex: 1 }}>
+                      面试已结束。点击下方查看本场面试报告；聊天中的文字为面试官当场反馈。
+                    </ThemedText>
+                    <AppButton
+                      title="本场报告"
+                      onPress={() => {
+                        const cid = conversationIdRef.current;
+                        if (cid) {
+                          router.push({ pathname: '/report', params: { conversationId: cid, roleId } });
+                        } else {
+                          router.push('/report');
+                        }
+                      }}
+                      style={{ backgroundColor: MIC_BLUE, minWidth: 100 }}
+                    />
+                  </View>
+                )
               ) : null}
 
-              {recorder.state.status === 'error' ? (
+              {!readOnlyHistoryView && recorder.state.status === 'error' ? (
                 <View style={styles.hintRow}>
                   <ThemedText style={{ color: palette.danger }}>{recorder.state.error}</ThemedText>
                 </View>
               ) : null}
 
-              {isPlusOpen ? (
+              {!readOnlyHistoryView && isPlusOpen ? (
                 <View style={[styles.plusPanel, { borderColor: palette.cardBorder, backgroundColor: CARD_CREAM }]}>
-                  <Pressable onPress={pickPhoto} style={({ pressed }) => [styles.plusItem, { opacity: pressed ? 0.7 : 1 }]}>
-                    <IconSymbol name="photo" size={18} color={palette.text} />
-                    <ThemedText style={styles.plusItemText}>上传照片</ThemedText>
-                  </Pressable>
-                  <Pressable onPress={pickFile} style={({ pressed }) => [styles.plusItem, { opacity: pressed ? 0.7 : 1 }]}>
-                    <IconSymbol name="paperclip" size={18} color={palette.text} />
-                    <ThemedText style={styles.plusItemText}>上传文件</ThemedText>
+                  <Pressable
+                    onPress={() => void uploadResumeOrSelfIntroDoc()}
+                    style={({ pressed }) => [styles.plusItem, styles.plusItemSingle, { opacity: pressed ? 0.7 : 1 }]}>
+                    <IconSymbol name="doc.text.fill" size={18} color={palette.text} />
+                    <ThemedText style={styles.plusItemText}>上传 PDF / Word</ThemedText>
                   </Pressable>
                 </View>
               ) : null}
 
+              {!readOnlyHistoryView ? (
               <View style={[styles.composerOuter, { paddingBottom: Math.max(12, insets.bottom + 10) }]}>
                 <ScrollView
                   horizontal
                   showsHorizontalScrollIndicator={false}
                   keyboardShouldPersistTaps="handled"
                   contentContainerStyle={styles.quickPhrasesContent}>
-                  {QUICK_PHRASES.map((phrase) => (
+                  {quickPhrasesList.map((phrase) => (
                     <Pressable
                       key={phrase}
                       onPress={() => applyQuickPhrase(phrase)}
@@ -1181,7 +1537,7 @@ export default function InterviewScreen() {
                       </ThemedText>
                     </Pressable>
                   ) : (
-                    <TextInput
+                    <ThemedTextInput
                       value={draft}
                       onChangeText={setDraft}
                       placeholder="输入你的回答…"
@@ -1221,13 +1577,14 @@ export default function InterviewScreen() {
                   </Pressable>
                 </View>
               </View>
+              ) : null}
             </View>
 
-            {isWide ? (
+            {showWideChrome ? (
               <View style={[styles.side, { borderColor: palette.cardBorder, backgroundColor: CARD_CREAM }]}>
                 <ThemedText type="defaultSemiBold">进度</ThemedText>
                 <ThemedText style={{ color: palette.icon }}>
-                  进度：主问答 {Math.min(engine.round, MAX_MAIN_ROUNDS)}/{MAX_MAIN_ROUNDS} 轮
+                  进度：主问答 {Math.min(engine.round, engine.mainRoundLimit)}/{engine.mainRoundLimit} 轮
                 </ThemedText>
                 <ThemedText style={{ color: palette.icon }}>
                   小提示：技术题用“概念→原理→例子→边界”{'\n'}项目题用 STAR+指标{'\n'}场景题讲方案对比与风险
@@ -1238,13 +1595,13 @@ export default function InterviewScreen() {
         </View>
       </SafeAreaView>
 
-      {newTabMenuOpen ? (
+      {!readOnlyHistoryView && newTabMenuOpen ? (
         <Pressable
           style={[styles.newTabBackdrop, { backgroundColor: 'rgba(0,0,0,0.2)' }]}
           onPress={() => setNewTabMenuOpen(false)}
         />
       ) : null}
-      {newTabMenuOpen ? (
+      {!readOnlyHistoryView && newTabMenuOpen ? (
         <View
           style={[
             styles.newTabDropdown,
@@ -1269,12 +1626,123 @@ export default function InterviewScreen() {
           </Pressable>
         </View>
       ) : null}
+
+      {!readOnlyHistoryView ? (
+        <Modal
+          visible={focusModalVisible}
+          transparent
+          animationType="fade"
+          onRequestClose={continueFocusInterview}>
+          <Pressable style={styles.focusModalBackdrop} onPress={continueFocusInterview}>
+            <Pressable
+              style={[styles.focusModalCard, { borderColor: palette.cardBorder, backgroundColor: CARD_CREAM }]}
+              onPress={(e) => e.stopPropagation()}>
+              <ThemedText type="defaultSemiBold" style={styles.focusModalTitle}>
+                {focusModalCopy.title}
+              </ThemedText>
+              <ThemedText style={{ color: palette.icon, marginTop: 10, fontSize: 14, lineHeight: 20 }}>
+                {focusModalCopy.hint}
+              </ThemedText>
+              <View style={styles.focusModalActions}>
+                <AppButton
+                  title={focusModalCopy.continue}
+                  variant="primary"
+                  onPress={continueFocusInterview}
+                  style={{ flex: 1, backgroundColor: MIC_BLUE }}
+                />
+                <AppButton
+                  title={focusModalCopy.exit}
+                  variant="outline"
+                  onPress={() => void exitInterviewFromFocusModal()}
+                  style={{ flex: 1 }}
+                />
+              </View>
+            </Pressable>
+          </Pressable>
+        </Modal>
+      ) : null}
+
+      <Modal
+        visible={docExtractModal != null}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setDocExtractModal(null)}>
+        <Pressable style={styles.focusModalBackdrop} onPress={() => setDocExtractModal(null)}>
+          <Pressable
+            style={[styles.docExtractModalCard, { borderColor: palette.cardBorder, backgroundColor: CARD_CREAM }]}
+            onPress={(e) => e.stopPropagation()}>
+            <ThemedText type="defaultSemiBold" style={styles.docExtractModalTitle} numberOfLines={2}>
+              {docExtractModal?.fileName ?? ''}
+            </ThemedText>
+            <ThemedText style={{ color: palette.icon, fontSize: 13, marginTop: 6 }}>已提取正文</ThemedText>
+            <ScrollView style={styles.docExtractScroll} keyboardShouldPersistTaps="handled">
+              <ThemedText style={{ color: palette.text, fontSize: 15, lineHeight: 22 }}>{docExtractModal?.body ?? ''}</ThemedText>
+            </ScrollView>
+            <AppButton
+              title="关闭"
+              onPress={() => setDocExtractModal(null)}
+              style={{ backgroundColor: MIC_BLUE, marginTop: 12 }}
+            />
+          </Pressable>
+        </Pressable>
+      </Modal>
     </ThemedView>
   );
 }
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
+  focusModalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.45)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 24,
+  },
+  focusModalCard: {
+    width: '100%',
+    maxWidth: 340,
+    borderRadius: UI.radiusLg,
+    borderWidth: 1,
+    padding: 20,
+  },
+  focusModalTitle: {
+    fontSize: 18,
+    textAlign: 'center',
+  },
+  focusModalActions: {
+    flexDirection: 'row',
+    gap: 12,
+    marginTop: 22,
+  },
+  docExtractModalCard: {
+    width: '100%',
+    maxWidth: 400,
+    maxHeight: '82%',
+    borderRadius: UI.radiusLg,
+    borderWidth: 1,
+    padding: 16,
+  },
+  docExtractModalTitle: { fontSize: 16 },
+  docExtractScroll: { maxHeight: 360, marginTop: 10 },
+  documentBubbleCol: { gap: 8, maxWidth: '100%', alignSelf: 'stretch' },
+  documentFileRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 10,
+    paddingHorizontal: 10,
+    borderRadius: 10,
+    backgroundColor: 'rgba(255,255,255,0.2)',
+  },
+  documentHint: { color: 'rgba(255,255,255,0.88)', fontSize: 12, marginTop: 2 },
+  documentLink: {
+    color: 'rgba(255,255,255,0.95)',
+    fontSize: 13,
+    textDecorationLine: 'underline',
+    fontWeight: '600',
+    paddingVertical: 2,
+  },
   headerPlusWrap: { alignItems: 'center', justifyContent: 'center' },
   newTabBackdrop: {
     ...StyleSheet.absoluteFillObject,
@@ -1433,6 +1901,12 @@ const styles = StyleSheet.create({
     fontStyle: 'italic',
   },
   hintRow: { paddingHorizontal: 16, paddingBottom: 6 },
+  readOnlyReportBar: {
+    paddingHorizontal: 16,
+    paddingTop: 12,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    backgroundColor: CREAM_BG,
+  },
   quickPhrasesContent: { gap: 8, paddingBottom: 10, alignItems: 'center' },
   quickChip: {
     paddingHorizontal: 12,
@@ -1443,18 +1917,41 @@ const styles = StyleSheet.create({
   },
   plusPanel: { borderTopWidth: 1, paddingHorizontal: 12, paddingVertical: 10, gap: 8 },
   plusItem: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 12, paddingVertical: 10, borderRadius: 12 },
+  plusItemSingle: { alignSelf: 'stretch' },
   plusItemText: { fontSize: 16 },
   composerOuter: { paddingHorizontal: 12, paddingTop: 8 },
   composer: {
     flexDirection: 'row',
-    alignItems: 'flex-end',
+    /** 与语音模式一致：整行垂直居中，避免文字框占位符相对麦克风偏上 */
+    alignItems: 'center',
     gap: 10,
     paddingHorizontal: 12,
     paddingVertical: 10,
     borderWidth: 1,
     borderRadius: UI.radiusLg,
   },
-  input: { flex: 1, minHeight: 44, maxHeight: 140, fontSize: 16, lineHeight: 22, paddingVertical: 10, paddingHorizontal: 12, borderRadius: 12, borderWidth: 1, borderColor: 'transparent' },
+  input: {
+    flex: 1,
+    minHeight: 44,
+    maxHeight: 140,
+    fontSize: 16,
+    lineHeight: 22,
+    /** 上下对称，使占位符与首行文字在输入框内垂直居中（≈ (minHeight − lineHeight) / 2） */
+    paddingVertical: 5,
+    paddingHorizontal: 12,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: 'transparent',
+    ...(Platform.OS === 'android'
+      ? ({ textAlignVertical: 'center' as const } as object)
+      : {}),
+    ...(Platform.OS === 'web'
+      ? ({
+          outlineStyle: 'none' as const,
+          verticalAlign: 'middle' as const,
+        } as object)
+      : {}),
+  },
   /** 语音模式中间条：与输入框同高，按住录音 */
   voiceHoldBar: {
     flex: 1,

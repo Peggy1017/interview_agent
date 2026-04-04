@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { ActivityIndicator, Platform, ScrollView, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { AppHeader } from '@/components/app/app-header';
@@ -7,11 +7,17 @@ import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { AppButton } from '@/components/ui/button';
 import { Card, CardBody, CardHeader } from '@/components/ui/card';
+import { LearnPracticeOverallFeedbackSections } from '@/components/learn-practice-overall-feedback';
 import { FormattedFeedbackText } from '@/components/ui/formatted-feedback-text';
+import { IconSymbol } from '@/components/ui/icon-symbol';
 import { getApiBaseUrl } from '@/constants/api';
 import { Colors, UI } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
-import { fetchLearnPracticeSession, type LearnPracticeSessionDetail } from '@/lib/api/learn-practice';
+import {
+  fetchLearnPracticeSession,
+  refreshLearnPracticeSessionFeedback,
+  type LearnPracticeSessionDetail,
+} from '@/lib/api/learn-practice';
 import { getUsername } from '@/lib/auth/session';
 import { getRole, type RoleId } from '@/lib/content/roles';
 import { useLocalSearchParams, useRouter } from 'expo-router';
@@ -19,6 +25,29 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 const CREAM_BG = '#FFF8F0';
 const CARD_CREAM = '#FFFBF5';
 const ACCENT = '#6EB0F8';
+
+/** 与 agent_setting/lib/learn-practice.js 中单题 dimensions 键一致 */
+const PRACTICE_DIMENSION_ORDER = [
+  '准确',
+  '回答结构',
+  '深度',
+  '问题拆解',
+  '联想',
+  '语言流畅',
+  '理解力',
+  '逻辑',
+] as const;
+
+function formatPracticeDimensionsLine(ds: Record<string, unknown> | undefined): string | null {
+  if (!ds || typeof ds !== 'object') return null;
+  const parts: string[] = [];
+  for (const k of PRACTICE_DIMENSION_ORDER) {
+    const v = ds[k];
+    if (typeof v !== 'number' || Number.isNaN(v)) return null;
+    parts.push(`${k} ${Math.round(v)}`);
+  }
+  return parts.join('  ·  ');
+}
 
 function paramFirst(v: string | string[] | undefined): string | undefined {
   const s = Array.isArray(v) ? v[0] : v;
@@ -32,16 +61,6 @@ function formatTime(iso: string | null): string {
   return d.toLocaleString('zh-CN', { dateStyle: 'short', timeStyle: 'short' });
 }
 
-/** 中文排版：首行及换行后各空两格（全角） */
-const FEEDBACK_INDENT = '\u3000\u3000';
-
-function indentFeedbackLines(text: string): string {
-  return String(text ?? '')
-    .split('\n')
-    .map((line) => (line.trim() === '' ? '' : FEEDBACK_INDENT + line.trim()))
-    .join('\n');
-}
-
 export default function LearnPracticeReportScreen() {
   const router = useRouter();
   const params = useLocalSearchParams<{ sessionId?: string }>();
@@ -51,6 +70,8 @@ export default function LearnPracticeReportScreen() {
   const palette = Colors[scheme ?? 'light'];
 
   const [loading, setLoading] = useState(true);
+  const [refreshingFeedback, setRefreshingFeedback] = useState(false);
+  const [refreshFeedbackError, setRefreshFeedbackError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [detail, setDetail] = useState<LearnPracticeSessionDetail | null>(null);
 
@@ -97,6 +118,24 @@ export default function LearnPracticeReportScreen() {
     void load();
   }, [load]);
 
+  const onRefreshFeedback = useCallback(async () => {
+    if (!sessionId.trim() || refreshingFeedback || loading) return;
+    const base = getApiBaseUrl();
+    if (!base) return;
+    const uid = ((await getUsername()) ?? '').trim();
+    if (!uid) return;
+    setRefreshingFeedback(true);
+    setRefreshFeedbackError(null);
+    try {
+      const d = await refreshLearnPracticeSessionFeedback({ userId: uid, sessionId: sessionId.trim() });
+      setDetail(d);
+    } catch (e) {
+      setRefreshFeedbackError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setRefreshingFeedback(false);
+    }
+  }, [loading, refreshingFeedback, sessionId]);
+
   const roleLabel = useMemo(() => {
     if (!detail) return '';
     try {
@@ -109,7 +148,21 @@ export default function LearnPracticeReportScreen() {
   return (
     <ThemedView style={[styles.container, { backgroundColor: CREAM_BG }]}>
       <SafeAreaView style={[styles.container, { backgroundColor: CREAM_BG }]} edges={['top']}>
-        <AppHeader title="练习报告" onPressMenu={() => router.back()} />
+        <AppHeader
+          title="练习报告"
+          onPressMenu={() => router.back()}
+          right={
+            detail && !loading ? (
+              <Pressable
+                onPress={() => void onRefreshFeedback()}
+                disabled={refreshingFeedback}
+                hitSlop={10}
+                style={({ pressed }) => [{ opacity: refreshingFeedback ? 0.4 : pressed ? 0.7 : 1 }]}>
+                <IconSymbol name="arrow.clockwise" size={22} color={ACCENT} />
+              </Pressable>
+            ) : null
+          }
+        />
 
         {loading ? (
           <View style={styles.center}>
@@ -129,6 +182,9 @@ export default function LearnPracticeReportScreen() {
           </ScrollView>
         ) : detail ? (
           <ScrollView contentContainerStyle={styles.body}>
+            {refreshFeedbackError ? (
+              <ThemedText style={{ color: '#c2410c', fontSize: 13, marginBottom: 4 }}>{refreshFeedbackError}</ThemedText>
+            ) : null}
             <Card style={[styles.card, ...cardChrome]}>
               <CardHeader>
                 <ThemedText type="defaultSemiBold">{roleLabel}</ThemedText>
@@ -149,31 +205,50 @@ export default function LearnPracticeReportScreen() {
                     <ThemedText style={[styles.scoreUnit, { color: palette.icon }]}>/ 100</ThemedText>
                   </View>
                 </View>
-                <ThemedText style={{ color: palette.text, lineHeight: 24 }}>{detail.overallFeedback}</ThemedText>
+                <LearnPracticeOverallFeedbackSections
+                  data={{
+                    overallFeedback: detail.overallFeedback,
+                    overallSummary: detail.overallSummary,
+                    overallTechnical: detail.overallTechnical,
+                    overallNonTechnical: detail.overallNonTechnical,
+                  }}
+                  palette={{ text: palette.text, icon: palette.icon }}
+                />
               </CardBody>
             </Card>
 
-            {detail.rounds.map((r, i) => (
-              <Card key={`r-${i}`} style={[styles.card, ...cardChrome]}>
-                <CardHeader style={styles.roundCardHeader}>
-                  <View style={styles.roundCardTitle}>
-                    <ThemedText type="defaultSemiBold">第 {i + 1} 题</ThemedText>
-                  </View>
-                  <ThemedText style={[styles.roundCardScore, { color: ACCENT }]}>{r.score} / 100</ThemedText>
-                </CardHeader>
-                <CardBody style={{ gap: 10 }}>
-                  <ThemedText style={{ color: palette.icon, fontSize: 13, fontWeight: '700' }}>题目</ThemedText>
-                  <ThemedText style={{ color: palette.text, lineHeight: 22, fontWeight: '700' }}>{r.question}</ThemedText>
-                  <ThemedText style={{ color: palette.icon, fontSize: 13, marginTop: 4 }}>你的作答</ThemedText>
-                  <ThemedText style={{ color: palette.text, lineHeight: 22 }}>{r.answer}</ThemedText>
-                  <ThemedText style={{ color: palette.icon, fontSize: 13, marginTop: 4 }}>单题反馈</ThemedText>
-                  <FormattedFeedbackText
-                    text={indentFeedbackLines(r.feedback)}
-                    style={{ color: palette.text, lineHeight: 22 }}
-                  />
-                </CardBody>
-              </Card>
-            ))}
+            {detail.rounds.map((r, i) => {
+              const dimLine = formatPracticeDimensionsLine(
+                r.dimensionScores as Record<string, unknown> | undefined,
+              );
+              return (
+                <Card key={`r-${i}`} style={[styles.card, ...cardChrome]}>
+                  <CardHeader style={styles.roundCardHeader}>
+                    <View style={styles.roundCardTitle}>
+                      <ThemedText type="defaultSemiBold">第 {i + 1} 题</ThemedText>
+                    </View>
+                    <ThemedText style={[styles.roundCardScore, { color: ACCENT }]}>{r.score} / 100</ThemedText>
+                  </CardHeader>
+                  <CardBody style={{ gap: 10 }}>
+                    <ThemedText style={{ color: palette.icon, fontSize: 13, fontWeight: '700' }}>题目</ThemedText>
+                    <ThemedText style={{ color: palette.text, lineHeight: 22, fontWeight: '700' }}>{r.question}</ThemedText>
+                    <ThemedText style={{ color: palette.icon, fontSize: 13, marginTop: 4 }}>你的作答</ThemedText>
+                    <ThemedText style={{ color: palette.text, lineHeight: 22 }}>{r.answer}</ThemedText>
+                    {dimLine ? (
+                      <>
+                        <ThemedText style={{ color: palette.icon, fontSize: 13, marginTop: 4 }}>本题八维分（0–100）</ThemedText>
+                        <ThemedText style={{ color: palette.text, lineHeight: 20, fontSize: 12 }}>{dimLine}</ThemedText>
+                      </>
+                    ) : null}
+                    <ThemedText style={{ color: palette.icon, fontSize: 13, marginTop: 4 }}>单题反馈</ThemedText>
+                    <FormattedFeedbackText
+                      text={String(r.feedback ?? '')}
+                      style={{ color: palette.text, lineHeight: 22 }}
+                    />
+                  </CardBody>
+                </Card>
+              );
+            })}
 
             <AppButton title="返回" onPress={() => router.back()} style={{ backgroundColor: ACCENT }} />
           </ScrollView>

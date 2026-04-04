@@ -3,8 +3,8 @@ import { getRole, type RoleId } from '@/lib/content/roles';
 import { getKbChunks } from '@/lib/content/knowledge-base';
 import { getQuestionsForRole, type InterviewQuestion, type QuestionType } from '@/lib/content/question-bank';
 
-/** 主问答轮数（不含自我介绍与收尾题）；对应：自我介绍延伸→项目深挖→场景→实战 */
-export const MAX_MAIN_ROUNDS = 8;
+/** 与个人中心默认「面试轮次」一致；实际以 `EngineState.mainRoundLimit` 为准（5–15） */
+export const DEFAULT_MAIN_ROUND_LIMIT = 10;
 
 export type EngineState = {
   roleId: RoleId;
@@ -12,13 +12,47 @@ export type EngineState = {
   lastQuestionId?: string;
   stage: 'intro' | 'question' | 'follow_up' | 'closing_ask' | 'closing_done';
   round: number;
+  /** 主问答上限轮数，与 interviewPrefs.interviewRounds 一致（5–15） */
+  mainRoundLimit: number;
 };
 
 /** 与 AsyncStorage / 后端 interviewPrefs.feedbackMode 一致 */
 export type InterviewFeedbackMode = 'per_turn' | 'summary';
 
-export function createInitialEngineState(roleId: RoleId): EngineState {
-  return { roleId, askedQuestionIds: [], stage: 'intro', round: 0 };
+/** 与 AsyncStorage / 后端 interviewPrefs.interviewLanguage 一致 */
+export type InterviewLanguage = 'zh' | 'en';
+
+export function clampMainRoundLimit(n: number): number {
+  const x = Math.round(Number(n));
+  if (Number.isNaN(x)) return DEFAULT_MAIN_ROUND_LIMIT;
+  return Math.min(15, Math.max(5, x));
+}
+
+/**
+ * 主问答共 lim 轮；映射到后四段（②项目延伸 ③项目深挖 ④场景 ⑤实战），**每段至少 1 轮**（需 lim≥4；与个人中心 clamp 最小 5 一致）。
+ * 多于 4 的余数按序轮询摊到前几段，使分配尽量均匀。
+ */
+function mainRoundPhaseBounds(limit: number) {
+  const lim = clampMainRoundLimit(limit);
+  const k = 4;
+  const base = Math.floor(lim / k);
+  let rem = lim % k;
+  const counts = [base, base, base, base];
+  let i = 0;
+  while (rem > 0) {
+    counts[i % k] += 1;
+    rem -= 1;
+    i += 1;
+  }
+  const b1 = counts[0];
+  const b2 = b1 + counts[1];
+  const b3 = b2 + counts[2];
+  return { lim, b1, b2, b3 };
+}
+
+export function createInitialEngineState(roleId: RoleId, mainRoundLimit?: number): EngineState {
+  const L = clampMainRoundLimit(mainRoundLimit ?? DEFAULT_MAIN_ROUND_LIMIT);
+  return { roleId, askedQuestionIds: [], stage: 'intro', round: 0, mainRoundLimit: L };
 }
 
 function containsKeyword(text: string, kw: string) {
@@ -33,17 +67,18 @@ function matchFollowUp(q: InterviewQuestion, userAnswer: string) {
 }
 
 /**
- * 下一题类型与阶段对齐：1-2 自我介绍延伸、3-4 项目深挖、5-6 场景、7-8 实战（偏工程/技术）
+ * 下一题类型与阶段对齐：延伸/深挖段用 project 题库，场景段用 scenario，实战段用 tech（与五段流程 ②③④⑤ 对应；①自我介绍在 intro 阶段）
  */
 export function pickNextQuestion(state: EngineState): InterviewQuestion {
   const all = getQuestionsForRole(state.roleId);
   const remaining = all.filter((q) => !state.askedQuestionIds.includes(q.id));
   if (remaining.length === 0) return all[Math.min(all.length - 1, 0)];
   const nextRound = state.round + 1;
+  const { b1, b2, b3 } = mainRoundPhaseBounds(state.mainRoundLimit);
   let desired: QuestionType;
-  if (nextRound <= 2) desired = 'project';
-  else if (nextRound <= 4) desired = 'project';
-  else if (nextRound <= 6) desired = 'scenario';
+  if (nextRound <= b1) desired = 'project';
+  else if (nextRound <= b2) desired = 'project';
+  else if (nextRound <= b3) desired = 'scenario';
   else desired = 'tech';
   return remaining.find((q) => q.type === desired) ?? remaining[0];
 }
@@ -56,15 +91,21 @@ export function getInterviewPhaseForApi(state: EngineState): string | undefined 
   if (state.stage === 'closing_ask') return 'closing_question';
   if (state.stage === 'intro') return 'awaiting_self_intro';
   const r = state.round;
+  const { lim, b1, b2, b3 } = mainRoundPhaseBounds(state.mainRoundLimit);
   if (r <= 0) return 'awaiting_self_intro';
-  if (r <= 2) return 'project_from_intro';
-  if (r <= 4) return 'project_deep';
-  if (r <= 6) return 'scenario';
-  if (r <= 8) return 'practical';
+  if (r <= b1) return 'project_from_intro';
+  if (r <= b2) return 'project_deep';
+  if (r <= b3) return 'scenario';
+  if (r <= lim) return 'practical';
   return undefined;
 }
 
-export function buildSystemPrompt(roleId: RoleId, feedbackMode: InterviewFeedbackMode = 'per_turn') {
+export function buildSystemPrompt(
+  roleId: RoleId,
+  feedbackMode: InterviewFeedbackMode = 'per_turn',
+  mainRoundLimit: number = DEFAULT_MAIN_ROUND_LIMIT,
+) {
+  const L = clampMainRoundLimit(mainRoundLimit);
   const role = getRole(roleId);
   const kb = getKbChunks(roleId)
     .slice(0, 6)
@@ -81,13 +122,13 @@ export function buildSystemPrompt(roleId: RoleId, feedbackMode: InterviewFeedbac
 
   const feedbackRule =
     feedbackMode === 'summary'
-      ? `- 像真人面试官一样自然对话：中途不要逐条点评、分析或打分；只推进问题与简短承接语。详细反馈留到收尾。\n`
-      : `- 每轮结束给 1 句「即时反馈」（指出一个亮点 + 一个改进点），但不要生成完整报告；若两点都写，用换行分成两行，便于阅读。\n`;
+      ? `- 像真人面试官一样自然对话：中途以推进问题与简短承接为主，不写逐条点评、技术分析或打分；详细反馈留到收尾。\n`
+      : `- 每轮结束给 1 句「即时反馈」（指出一个亮点 + 一个改进点），控制在单轮小结尺度、不写完整报告；若两点都写，用换行分成两行，便于阅读。\n`;
 
   return (
     base +
     feedbackRule +
-    `- 主问答约 ${MAX_MAIN_ROUNDS} 轮后进入收尾题；中途不要反复提「最后一道题」。\n\n` +
+    `- 主问答约 ${L} 轮后进入收尾题；「最后一道题」仅在收尾阶段点明即可，中途无需反复提及。\n\n` +
     `可参考知识库（用于 RAG）：\n${kb}\n`
   );
 }
@@ -112,23 +153,57 @@ export function wantsEndInterview(userText: string): boolean {
     /不(?:想|要)面了/,
     /今天就到这儿/,
     /今天先到这/,
+    /end (the )?interview/i,
+    /end (the )?mock/i,
+    /let'?s (wrap|stop|finish)/i,
+    /^that'?s all$/i,
+    /^stop$/i,
+    /we can stop (here|now)/i,
   ];
   return patterns.some((p) => p.test(t));
 }
 
-export function buildIntro(roleId: RoleId, feedbackMode: InterviewFeedbackMode = 'per_turn') {
+export function buildIntro(
+  roleId: RoleId,
+  feedbackMode: InterviewFeedbackMode = 'per_turn',
+  lang: InterviewLanguage = 'zh',
+) {
   const role = getRole(roleId);
+  const roleEn = roleId === 'web_frontend' ? 'Web Frontend Engineer' : 'Java Backend Engineer';
+  const uploadHintEn =
+    'You can also tap **+** at the bottom right to upload a PDF or Word file with your self-introduction or résumé text; I will read the extracted content and continue from there.';
+  const uploadHintZh =
+    '你也可以点击输入栏右下角的 **+**，上传 PDF 或 Word 版自我介绍或简历，系统会提取正文供我参考并继续提问。';
+
+  if (lang === 'en') {
+    if (feedbackMode === 'summary') {
+      return (
+        `Let's start the mock interview for **${roleEn}**.\n` +
+        `I'll ask and follow up like a real interviewer; detailed feedback comes at the end. Please answer in **English**.\n` +
+        `Ready? Give a one-minute self-introduction focusing on your stack, projects, and measurable outcomes for this role.\n` +
+        uploadHintEn
+      );
+    }
+    return (
+      `Let's start the mock interview for **${roleEn}**.\n` +
+      `Flow: I ask → you answer → I follow up with brief feedback each round. Please answer in **English**.\n` +
+      `Ready? Give a one-minute self-introduction focusing on your stack, projects, and measurable outcomes for this role.\n` +
+      uploadHintEn
+    );
+  }
   if (feedbackMode === 'summary') {
     return (
       `我们开始模拟面试：岗位是「${role.name}」。\n` +
       `我会像真实面试官一样提问与追问；详细点评会在面试尾声再给你。你可以用中文回答。\n` +
-      `准备好了吗？先用 1 分钟做一个自我介绍（突出与岗位相关的技术栈、项目与成果指标）。`
+      `准备好了吗？先用 1 分钟做一个自我介绍，突出与岗位相关的技术栈、项目与成果指标。\n` +
+      uploadHintZh
     );
   }
   return (
     `我们开始模拟面试：岗位是「${role.name}」。\n` +
     `规则：我会提问→你回答→我会追问并给即时反馈。你可以用中文回答。\n` +
-    `准备好了吗？先用 1 分钟做一个自我介绍（突出与岗位相关的技术栈、项目与成果指标）。`
+    `准备好了吗？先用 1 分钟做一个自我介绍，突出与岗位相关的技术栈、项目与成果指标。\n` +
+    uploadHintZh
   );
 }
 
@@ -136,15 +211,20 @@ export function buildNextAssistantTurn(params: {
   state: EngineState;
   chatHistory: ChatMessage[];
   feedbackMode?: InterviewFeedbackMode;
+  interviewLanguage?: InterviewLanguage;
 }): { state: EngineState; assistantText: string; questionId?: string } {
   const { state, chatHistory } = params;
   const feedbackMode = params.feedbackMode ?? 'per_turn';
+  const lang = params.interviewLanguage === 'en' ? 'en' : 'zh';
   const instant = feedbackMode === 'per_turn';
 
   if (state.stage === 'closing_done') {
     return {
       state,
-      assistantText: '本场模拟面试已结束。如需多维度评分与详细建议，请点击下方「本场报告」。',
+      assistantText:
+        lang === 'en'
+          ? 'This mock interview has ended. For a multi-dimensional score and suggestions, open **Interview report** below.'
+          : '本场模拟面试已结束。如需多维度评分与详细建议，请点击下方「本场报告」。',
     };
   }
 
@@ -154,21 +234,34 @@ export function buildNextAssistantTurn(params: {
     if (wantsEndInterview(lastUser)) {
       return {
         state: { ...state, stage: 'closing_done' },
-        assistantText: instant
-          ? '好的，我们按你的意愿结束本场模拟面试。下面给出本场小结与【综合评分】…（以下为兜底文案，实际以模型生成为准）'
-          : '好的，我们结束本场模拟面试。下面给出本场小结与【综合评分】…',
+        assistantText:
+          lang === 'en'
+            ? instant
+              ? 'Understood—we will end here. Below is a short wrap-up and 【综合评分】… (placeholder; the model will replace this.)'
+              : 'Understood—we will end here. Below is a short wrap-up and 【综合评分】…'
+            : instant
+              ? '好的，我们按你的意愿结束本场模拟面试。下面给出本场小结与【综合评分】…（以下为兜底文案，实际以模型生成为准）'
+              : '好的，我们结束本场模拟面试。下面给出本场小结与【综合评分】…',
       };
     }
-    return { state: { ...state, stage: 'question' }, assistantText: buildIntro(state.roleId, feedbackMode) };
+    return {
+      state: { ...state, stage: 'question' },
+      assistantText: buildIntro(state.roleId, feedbackMode, lang),
+    };
   }
 
   /** 主流程中候选人主动要求结束 → 直接进入收尾评分轮（与是否答完 8 轮无关） */
   if (wantsEndInterview(lastUser)) {
     return {
       state: { ...state, stage: 'closing_done' },
-      assistantText: instant
-        ? '收到，我们结束本场模拟面试。下面给你本场小结与【综合评分】…（以下为兜底文案，实际以模型生成为准）'
-        : '收到，我们结束本场模拟面试。下面给你本场小结与【综合评分】…',
+      assistantText:
+        lang === 'en'
+          ? instant
+            ? 'Got it—ending the mock interview. Here is a short wrap-up and 【综合评分】… (placeholder; the model will replace this.)'
+            : 'Got it—ending the mock interview. Here is a short wrap-up and 【综合评分】…'
+          : instant
+            ? '收到，我们结束本场模拟面试。下面给你本场小结与【综合评分】…（以下为兜底文案，实际以模型生成为准）'
+            : '收到，我们结束本场模拟面试。下面给你本场小结与【综合评分】…',
     };
   }
 
@@ -180,9 +273,14 @@ export function buildNextAssistantTurn(params: {
   if (state.stage === 'closing_ask' && lastUser) {
     return {
       state: { ...state, stage: 'closing_done' },
-      assistantText: instant
-        ? '收到。我先直接回应你刚才说的几点…（以下为兜底文案，实际以模型生成为准）\n\n然后我会给你本场的小结与评分。'
-        : '谢谢，我先回应一下你刚才说的…（以下为兜底文案，实际以模型生成为准）',
+      assistantText:
+        lang === 'en'
+          ? instant
+            ? "Thanks. I'll respond to your points briefly… (placeholder)\n\nThen I'll share the wrap-up and scoring."
+            : "Thanks. I'll respond briefly to what you said… (placeholder)"
+          : instant
+            ? '收到。我先直接回应你刚才说的几点…（以下为兜底文案，实际以模型生成为准）\n\n然后我会给你本场的小结与评分。'
+            : '谢谢，我先回应一下你刚才说的…（以下为兜底文案，实际以模型生成为准）',
     };
   }
 
@@ -199,8 +297,18 @@ export function buildNextAssistantTurn(params: {
     }
   }
 
-  /** 主问答 8 轮答完 → 仅在本轮自然说出「最后一道」类表述（intro 已在上方早退） */
-  if (state.round >= MAX_MAIN_ROUNDS) {
+  /** 主问答达到个人中心设定轮数后进入收尾题（intro 已在上方早退） */
+  if (state.round >= state.mainRoundLimit) {
+    if (lang === 'en') {
+      const q =
+        "We've covered a lot—last question: name one technical growth win and one miss from the past year, and why?";
+      return {
+        state: { ...state, stage: 'closing_ask' },
+        assistantText: instant
+          ? `${q}\n\nQuick feedback: reflection helps; ground it in concrete actions and outcomes, not vague adjectives.`
+          : q,
+      };
+    }
     return {
       state: { ...state, stage: 'closing_ask' },
       assistantText: instant
@@ -231,9 +339,17 @@ export function toLlmMessagesForInterview(params: {
   roleId: RoleId;
   messages: ChatMessage[];
   feedbackMode?: InterviewFeedbackMode;
+  mainRoundLimit?: number;
 }): LlmMessage[] {
   return [
-    { role: 'system', content: buildSystemPrompt(params.roleId, params.feedbackMode ?? 'per_turn') },
+    {
+      role: 'system',
+      content: buildSystemPrompt(
+        params.roleId,
+        params.feedbackMode ?? 'per_turn',
+        params.mainRoundLimit ?? DEFAULT_MAIN_ROUND_LIMIT,
+      ),
+    },
     ...params.messages.map((m) => ({ role: m.role, content: m.content })),
   ];
 }

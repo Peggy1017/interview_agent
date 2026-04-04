@@ -2,10 +2,10 @@ import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import React, { useMemo, useState } from 'react';
 import {
   Alert,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
-  TextInput,
   useWindowDimensions,
   View,
 } from 'react-native';
@@ -14,9 +14,10 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { TiltHeroImage } from '@/components/auth/tilt-hero-image';
 import { AppHeader } from '@/components/app/app-header';
 import { ThemedText } from '@/components/themed-text';
+import { ThemedTextInput } from '@/components/themed-text-input';
 import { ThemedView } from '@/components/themed-view';
 import { getApiBaseUrl } from '@/constants/api';
-import { Colors, UI } from '@/constants/theme';
+import { brandHeaderTitleStyle, Colors, UI } from '@/constants/theme';
 import { registerAccount } from '@/lib/api/auth';
 import { cacheProfileFromServer, saveEmail, saveTargetRoleId, saveUsername } from '@/lib/auth/session';
 import { useColorScheme } from '@/hooks/use-color-scheme';
@@ -26,7 +27,7 @@ const CREAM_BG = '#FFF8F0';
 const INPUT_BG = '#FFFFFF';
 
 const BRAND_TITLE = '面面小智';
-const SLOGAN = 'AI 陪你练，面试更从容。';
+const SLOGAN = 'AI 陪你练 面试更从容';
 /** 与首页主按钮一致的浅蓝 */
 const ACCENT = '#6EB0F8';
 
@@ -69,16 +70,16 @@ export default function RegisterScreen() {
   return (
     <ThemedView style={[styles.container, { backgroundColor: CREAM_BG }]}>
       <SafeAreaView style={styles.container} edges={['top']}>
-        <AppHeader title={BRAND_TITLE} leading="none" />
+        <AppHeader title={BRAND_TITLE} leading="none" titleStyle={brandHeaderTitleStyle} />
 
         <ScrollView
           keyboardShouldPersistTaps="handled"
-          contentContainerStyle={styles.scrollContent}
+          contentContainerStyle={[styles.scrollContent, Platform.OS === 'web' && styles.scrollContentWeb]}
           showsVerticalScrollIndicator={false}>
-          <View style={styles.form}>
+          <View style={[styles.form, Platform.OS === 'web' && styles.formWeb]}>
             <TiltHeroImage size={heroSize} source={require('@/logo/agent_wisdom.png')} />
 
-            <TextInput
+            <ThemedTextInput
               value={username}
               onChangeText={setUsername}
               placeholder="用户名（2–32 位字母数字下划线）"
@@ -89,7 +90,7 @@ export default function RegisterScreen() {
               style={[styles.input, { borderColor: inputBorder, backgroundColor: INPUT_BG, color: palette.text }]}
             />
 
-            <TextInput
+            <ThemedTextInput
               value={email}
               onChangeText={setEmail}
               placeholder="邮箱"
@@ -102,7 +103,7 @@ export default function RegisterScreen() {
             />
 
             <View style={styles.passwordWrap}>
-              <TextInput
+              <ThemedTextInput
                 value={password}
                 onChangeText={setPassword}
                 placeholder="密码（至少 6 位）"
@@ -122,7 +123,7 @@ export default function RegisterScreen() {
             </View>
 
             <View style={styles.passwordWrap}>
-              <TextInput
+              <ThemedTextInput
                 value={password2}
                 onChangeText={setPassword2}
                 placeholder="确认密码"
@@ -209,7 +210,7 @@ export default function RegisterScreen() {
             </Pressable>
           </View>
 
-          <View style={styles.sloganBlock}>
+          <View style={[styles.sloganBlock, Platform.OS === 'web' && styles.sloganBlockWeb]}>
             <ThemedText style={styles.slogan}>{SLOGAN}</ThemedText>
           </View>
         </ScrollView>
@@ -223,21 +224,32 @@ const styles = StyleSheet.create({
   scrollContent: {
     flexGrow: 1,
     paddingHorizontal: 16,
-    paddingTop: 8,
+    paddingTop: 12,
     paddingBottom: 28,
   },
-  form: { gap: 12, paddingTop: 6 },
+  scrollContentWeb: {
+    alignItems: 'center',
+  },
+  form: { gap: 12, paddingTop: 36, width: '100%' },
+  formWeb: {
+    maxWidth: 400,
+  },
   sloganBlock: {
     flexGrow: 1,
     justifyContent: 'flex-end',
     paddingTop: 32,
-    paddingBottom: 8,
-    minHeight: 72,
+    paddingBottom: 34,
+    minHeight: 80,
+  },
+  sloganBlockWeb: {
+    alignSelf: 'stretch',
+    width: '100%',
+    maxWidth: '100%',
   },
   slogan: {
     textAlign: 'center',
-    fontSize: 15,
-    lineHeight: 22,
+    fontSize: 18,
+    lineHeight: 26,
     color: '#78716C',
     letterSpacing: 0.5,
   },

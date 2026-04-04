@@ -7,11 +7,16 @@ function lpUrl(path: string, searchParams?: Record<string, string>): string {
 
 export type LearnPracticeQuestion = { text: string };
 
+/** 与后端岗位练习一致：准确、回答结构、深度、问题拆解、联想、语言流畅、理解力、逻辑 */
+export type LearnPracticeDimensionScores = Partial<Record<string, number>>;
+
 export type LearnPracticeRound = {
   question: string;
   answer: string;
   score: number;
   feedback: string;
+  /** 8 维齐全时由评分接口返回，便于报告存档 */
+  dimensionScores?: LearnPracticeDimensionScores;
 };
 
 export async function fetchLearnPracticeQuestions(userId: string, roleId: RoleId): Promise<{ questions: LearnPracticeQuestion[] }> {
@@ -35,7 +40,7 @@ export async function gradeLearnPracticeAnswer(params: {
   questionIndex: number;
   question: string;
   answer: string;
-}): Promise<{ score: number; feedback: string }> {
+}): Promise<{ score: number; feedback: string; dimensionScores?: LearnPracticeDimensionScores }> {
   if (!getApiBaseUrl()) throw new Error('未配置 EXPO_PUBLIC_API_BASE_URL');
   const url = lpUrl('grade');
   const res = await fetch(url, {
@@ -53,14 +58,27 @@ export async function gradeLearnPracticeAnswer(params: {
     const t = await res.text();
     throw new Error(t || `HTTP ${res.status}`);
   }
-  return res.json() as Promise<{ score: number; feedback: string }>;
+  return res.json() as Promise<{
+    score: number;
+    feedback: string;
+    dimensionScores?: LearnPracticeDimensionScores;
+  }>;
 }
+
+export type LearnPracticeSummaryPayload = {
+  overallScore: number;
+  overallFeedback: string;
+  overallSummary?: string;
+  overallTechnical?: string;
+  overallNonTechnical?: string;
+  sessionId?: string;
+};
 
 export async function summarizeLearnPractice(params: {
   userId: string;
   roleId: RoleId;
   rounds: LearnPracticeRound[];
-}): Promise<{ overallScore: number; overallFeedback: string; sessionId?: string }> {
+}): Promise<LearnPracticeSummaryPayload> {
   if (!getApiBaseUrl()) throw new Error('未配置 EXPO_PUBLIC_API_BASE_URL');
   const url = lpUrl('summary');
   const res = await fetch(url, {
@@ -76,7 +94,7 @@ export async function summarizeLearnPractice(params: {
     const t = await res.text();
     throw new Error(t || `HTTP ${res.status}`);
   }
-  return res.json() as Promise<{ overallScore: number; overallFeedback: string; sessionId?: string }>;
+  return res.json() as Promise<LearnPracticeSummaryPayload>;
 }
 
 export type LearnPracticeHistoryItem = {
@@ -121,6 +139,9 @@ export type LearnPracticeSessionDetail = {
   roleId: RoleId;
   overallScore: number;
   overallFeedback: string;
+  overallSummary?: string;
+  overallTechnical?: string;
+  overallNonTechnical?: string;
   rounds: LearnPracticeRound[];
   completedAt: string | null;
 };
@@ -141,4 +162,50 @@ export async function fetchLearnPracticeSession(params: {
     throw new Error(t || `HTTP ${res.status}`);
   }
   return res.json() as Promise<LearnPracticeSessionDetail>;
+}
+
+/** 重新请求模型生成本场总评正文，并写回服务端；综合分仍为题分算术平均 */
+export async function refreshLearnPracticeSessionFeedback(params: {
+  userId: string;
+  sessionId: string;
+}): Promise<LearnPracticeSessionDetail> {
+  if (!getApiBaseUrl()) throw new Error('未配置 EXPO_PUBLIC_API_BASE_URL');
+  const userId = params.userId.trim();
+  const sessionId = params.sessionId.trim();
+  const sid = encodeURIComponent(sessionId);
+
+  const tryPost = async (url: string, body: Record<string, string>) => {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const raw = await res.text();
+    let json: LearnPracticeSessionDetail & { error?: string };
+    try {
+      json = JSON.parse(raw) as typeof json;
+    } catch {
+      return { res, raw, json: null as null };
+    }
+    return { res, raw, json };
+  };
+
+  const nestedUrl = lpUrl(`session/${sid}/refresh-feedback`) || '';
+  let { res, raw, json } = await tryPost(nestedUrl, { userId });
+
+  if (res.status === 404) {
+    const flatUrl = lpUrl('refresh-feedback') || '';
+    const second = await tryPost(flatUrl, { userId, sessionId });
+    res = second.res;
+    raw = second.raw;
+    json = second.json;
+  }
+
+  if (!json) {
+    throw new Error(raw.replace(/\s+/g, ' ').trim().slice(0, 240) || `HTTP ${res.status}`);
+  }
+  if (!res.ok) {
+    throw new Error(json.error || `HTTP ${res.status}`);
+  }
+  return json as LearnPracticeSessionDetail;
 }

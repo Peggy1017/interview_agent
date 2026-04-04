@@ -6,7 +6,6 @@ import {
   RefreshControl,
   ScrollView,
   StyleSheet,
-  Text,
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -30,7 +29,7 @@ import {
   type ServerConversation,
 } from '@/lib/api/interviews';
 import { getUsername } from '@/lib/auth/session';
-import { ROLES, getRole, type RoleId } from '@/lib/content/roles';
+import { ROLES, type RoleId } from '@/lib/content/roles';
 import { getReportSnapshot, saveReportSnapshot } from '@/lib/report-cache';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 
@@ -38,6 +37,64 @@ const CREAM_BG = '#FFF8F0';
 const CARD_CREAM = '#FFFBF5';
 const ACCENT_BLUE = '#6EB0F8';
 const BAR_BG = 'rgba(100, 80, 50, 0.10)';
+
+/** 解析报告中的「总结：/分析：」分点结构；无则返回 null，走旧版按行列表 */
+type ParsedSuggestionItem = { summary: string; analysis: string };
+
+function parseStructuredSuggestions(raw: string): ParsedSuggestionItem[] | null {
+  const lines = raw.split(/\n+/).map((l) => l.trim()).filter(Boolean);
+  if (lines.length === 0) return null;
+  if (!/总结[：:]/.test(raw)) return null;
+
+  const items: ParsedSuggestionItem[] = [];
+  let currentSummary = '';
+  const analysisLines: string[] = [];
+
+  const flush = () => {
+    if (currentSummary || analysisLines.length > 0) {
+      items.push({
+        summary: currentSummary.trim() || '—',
+        analysis: analysisLines.join('\n').trim() || '—',
+      });
+    }
+    currentSummary = '';
+    analysisLines.length = 0;
+  };
+
+  for (const line of lines) {
+    const sumMatch = line.match(/^总结[：:]\s*(.*)$/);
+    const anaMatch = line.match(/^分析[：:]\s*(.*)$/);
+    if (sumMatch) {
+      flush();
+      currentSummary = sumMatch[1] ?? '';
+    } else if (anaMatch) {
+      analysisLines.push((anaMatch[1] ?? '').trim());
+    } else if (currentSummary !== '' || analysisLines.length > 0) {
+      analysisLines.push(line);
+    }
+  }
+  flush();
+
+  return items.length > 0 ? items : null;
+}
+
+/** 展示改进建议时去掉行首「总结：」「分析：」（界面不再重复这些字眼） */
+function stripSuggestionDisplayLine(s: string): string {
+  return String(s || '')
+    .trim()
+    .replace(/^总结[：:]\s*/i, '')
+    .replace(/^分析[：:]\s*/i, '')
+    .trim();
+}
+
+function stripSuggestionDisplayBlock(s: string): string {
+  return String(s || '')
+    .split(/\n/)
+    .map((line) => stripSuggestionDisplayLine(line))
+    .filter(Boolean)
+    .join('\n')
+    .trim();
+}
 
 function paramFirst(v: string | string[] | undefined): string | undefined {
   const s = Array.isArray(v) ? v[0] : v;
@@ -193,15 +250,6 @@ export default function ReportScreen() {
     void load({ refresh: true });
   }, [load]);
 
-  const roleDisplay = useMemo(() => {
-    const rid = (report?.roleId || roleTab || 'java_backend') as RoleId;
-    try {
-      return getRole(rid).name;
-    } catch {
-      return report?.roleName ?? 'Java 后端工程师';
-    }
-  }, [report?.roleId, report?.roleName, roleTab]);
-
   const suggestionsLines = useMemo(() => {
     const s = report?.suggestions?.trim() ?? '';
     if (!s) return [];
@@ -209,6 +257,11 @@ export default function ReportScreen() {
       .split(/\n+/)
       .map((x) => x.trim())
       .filter(Boolean);
+  }, [report?.suggestions]);
+
+  const suggestionsStructured = useMemo(() => {
+    const s = report?.suggestions?.trim() ?? '';
+    return s ? parseStructuredSuggestions(s) : null;
   }, [report?.suggestions]);
 
   /** 带 conversationId：历史/面试结束进入，单场报告；否则为岗位下最近一场 */
@@ -283,33 +336,21 @@ export default function ReportScreen() {
             refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onPullSync} tintColor={ACCENT_BLUE} />}>
             <Card style={[styles.card, ...cardChrome]}>
               <CardHeader>
-                <ThemedText type="defaultSemiBold">岗位</ThemedText>
-                <ThemedText style={{ color: palette.icon }}>{roleDisplay}</ThemedText>
-                <ThemedText style={{ color: palette.icon, fontSize: 12, marginTop: 4, lineHeight: 18 }}>
-                  {isSingleSessionRoute
-                    ? '基于本场面试记录与多维度评分生成'
-                    : '基于该岗位下最近一场已完成面试'}
-                </ThemedText>
-              </CardHeader>
-            </Card>
-
-            <Card style={[styles.card, ...cardChrome]}>
-              <CardHeader>
-                <ThemedText type="defaultSemiBold">综合得分</ThemedText>
+                <ThemedText style={[styles.sectionHeading, { color: palette.text }]}>综合得分</ThemedText>
               </CardHeader>
               <CardBody>
                 <View style={styles.scoreRow}>
-                  <Text
+                  <ThemedText
+                    allowFontScaling={false}
                     style={[
                       styles.scoreNumber,
                       {
                         color: palette.text,
                         ...(Platform.OS === 'android' ? { includeFontPadding: false } : {}),
                       },
-                    ]}
-                    allowFontScaling={false}>
+                    ]}>
                     {report.overallScore}
-                  </Text>
+                  </ThemedText>
                   <ThemedText style={[styles.scoreUnit, { color: palette.icon }]}>/ 100</ThemedText>
                 </View>
                 {report.overallSummary ? (
@@ -323,15 +364,14 @@ export default function ReportScreen() {
 
             <Card style={[styles.card, ...cardChrome]}>
               <CardHeader>
-                <ThemedText type="defaultSemiBold">多维度分析</ThemedText>
-                <ThemedText style={{ color: palette.icon }}>由大模型结合本场对话与评分生成</ThemedText>
+                <ThemedText style={[styles.sectionHeading, { color: palette.text }]}>多维度分析</ThemedText>
               </CardHeader>
               <CardBody>
                 <View style={{ gap: 14 }}>
                   {report.dimensions.map((d) => (
                     <View key={d.label} style={{ gap: 6 }}>
                       <View style={styles.dimHead}>
-                        <ThemedText style={styles.dimLabel} numberOfLines={2}>
+                        <ThemedText style={[styles.dimLabel, { color: palette.text }]} numberOfLines={2}>
                           {d.label}
                         </ThemedText>
                         <ThemedText style={[styles.dimScore, { color: palette.tint }]}>{d.score}</ThemedText>
@@ -351,20 +391,43 @@ export default function ReportScreen() {
 
             <Card style={[styles.card, ...cardChrome]}>
               <CardHeader>
-                <ThemedText type="defaultSemiBold">改进建议</ThemedText>
-                <ThemedText style={{ color: palette.icon }}>由大模型结合本场得分与反馈生成</ThemedText>
+                <ThemedText style={[styles.sectionHeading, { color: palette.text }]}>改进建议</ThemedText>
               </CardHeader>
               <CardBody>
-                {suggestionsLines.length > 0 ? (
+                {suggestionsStructured && suggestionsStructured.length > 0 ? (
+                  <View style={{ gap: 16 }}>
+                    {suggestionsStructured.map((item, i) => {
+                      const head = stripSuggestionDisplayLine(item.summary);
+                      const body = stripSuggestionDisplayBlock(item.analysis);
+                      return (
+                        <View key={`sg-${i}-${head.slice(0, 8)}`} style={{ gap: 8 }}>
+                          <ThemedText style={{ fontWeight: '700', lineHeight: 24, color: palette.text }}>
+                            {head || '—'}
+                          </ThemedText>
+                          {body ? (
+                            <ThemedText style={{ lineHeight: 22, color: palette.icon }}>{body}</ThemedText>
+                          ) : null}
+                        </View>
+                      );
+                    })}
+                  </View>
+                ) : suggestionsLines.length > 0 ? (
                   <View style={{ gap: 10 }}>
-                    {suggestionsLines.map((line, i) => (
-                      <ThemedText key={`${i}-${line.slice(0, 12)}`} style={{ color: palette.text, lineHeight: 24 }}>
-                        {line.startsWith('•') || line.startsWith('-') || /^\d+[.)]/.test(line) ? line : `• ${line}`}
-                      </ThemedText>
-                    ))}
+                    {suggestionsLines.map((line, i) => {
+                      const cleaned = stripSuggestionDisplayLine(line);
+                      if (!cleaned) return null;
+                      const show = cleaned.startsWith('•') || cleaned.startsWith('-') || /^\d+[.)]/.test(cleaned) ? cleaned : `• ${cleaned}`;
+                      return (
+                        <ThemedText key={`${i}-${cleaned.slice(0, 12)}`} style={{ color: palette.text, lineHeight: 24 }}>
+                          {show}
+                        </ThemedText>
+                      );
+                    })}
                   </View>
                 ) : (
-                  <ThemedText style={{ color: palette.icon }}>{report.suggestions || '暂无'}</ThemedText>
+                  <ThemedText style={{ color: palette.icon }}>
+                    {stripSuggestionDisplayBlock(report.suggestions || '') || '暂无'}
+                  </ThemedText>
                 )}
               </CardBody>
             </Card>
@@ -397,7 +460,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 4,
   },
-  roleTabMeta: { fontSize: 12, fontWeight: '600', marginTop: 2 },
+  /** 岗位名下方「N 场」：灰色、略大于岗位名字号层级 */
+  roleTabMeta: { fontSize: 19, fontWeight: '600', marginTop: 4 },
   body: { padding: 16, gap: 12, paddingBottom: 32 },
   card: { borderRadius: UI.radiusLg },
   cardSurface: { borderWidth: 1 },
@@ -440,14 +504,16 @@ const styles = StyleSheet.create({
     marginTop: 4,
     lineHeight: 22,
   },
+  /** 区块标题：大于各维度小标题 */
+  sectionHeading: { fontSize: 22, fontWeight: '900', lineHeight: 28 },
   dimHead: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'flex-start',
     gap: 12,
   },
-  dimLabel: { flex: 1, fontWeight: '600' },
-  dimScore: { fontWeight: '800', fontSize: 16 },
+  dimLabel: { flex: 1, fontSize: 17, fontWeight: '800', lineHeight: 24 },
+  dimScore: { fontWeight: '800', fontSize: 17 },
   barBg: { height: 10, borderRadius: 999, overflow: 'hidden' },
   barFill: { height: 10, borderRadius: 999 },
   footerMeta: { fontSize: 12, textAlign: 'center', marginTop: 4 },
