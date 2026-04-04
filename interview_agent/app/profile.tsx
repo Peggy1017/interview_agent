@@ -316,15 +316,32 @@ export default function ProfileScreen() {
     })();
   };
 
+  const loggedIn = Boolean(username && username !== '未登录');
+
   const onLogout = () => {
-    Alert.alert('退出登录', '确定要退出当前账号吗？', [
+    if (!loggedIn) {
+      router.replace('/login');
+      return;
+    }
+    Alert.alert('退出登录', '确定要退出当前账号吗？本地缓存的登录信息与偏好将清除。', [
       { text: '取消', style: 'cancel' },
       {
         text: '退出',
         style: 'destructive',
         onPress: async () => {
-          await logoutLocal();
-          router.replace('/login');
+          try {
+            await logoutLocal();
+            setUsername('未登录');
+            setEmail('未填写');
+            setMotto('');
+            setAvatarUri(null);
+            setPrefs(await getInterviewPrefs());
+            setTargetRoleId('java_backend');
+            setProfileHint(null);
+            router.replace('/login');
+          } catch (e: any) {
+            Alert.alert('退出失败', e?.message ?? '请重试');
+          }
         },
       },
     ]);
@@ -370,8 +387,6 @@ export default function ProfileScreen() {
     }
     setPwdOpen(true);
   };
-
-  const loggedIn = Boolean(username && username !== '未登录');
 
   const openFieldEdit = (kind: 'username' | 'email' | 'motto') => {
     if (!loggedIn) {
@@ -635,8 +650,15 @@ export default function ProfileScreen() {
                   styles.standaloneRow,
                   { borderColor: palette.cardBorder, backgroundColor: CARD_CREAM, opacity: pressed ? 0.88 : 1 },
                 ]}>
-                <MaterialIcons name="logout" size={22} color={palette.danger} />
-                <ThemedText style={{ flex: 1, fontWeight: '700', color: palette.danger }}>退出登录</ThemedText>
+                <MaterialIcons
+                  name={loggedIn ? 'logout' : 'login'}
+                  size={22}
+                  color={loggedIn ? palette.danger : palette.tint}
+                />
+                <ThemedText
+                  style={{ flex: 1, fontWeight: '700', color: loggedIn ? palette.danger : palette.tint }}>
+                  {loggedIn ? '退出登录' : '登录'}
+                </ThemedText>
                 <ThemedText style={{ color: palette.icon }}>›</ThemedText>
               </Pressable>
             </View>

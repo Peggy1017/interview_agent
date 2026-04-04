@@ -151,7 +151,7 @@ export async function clearUsername(): Promise<void> {
   await AsyncStorage.removeItem(STORAGE_USERNAME);
 }
 
-/** 退出登录：清除本地账号、邮箱与头像缓存 */
+/** 退出登录：清除本地账号、资料缓存、面试偏好与目标岗位；并清理该用户报告/成长/练习缓存 */
 export async function logoutLocal(): Promise<void> {
   const u = await AsyncStorage.getItem(STORAGE_USERNAME);
   if (u) {
@@ -159,5 +159,13 @@ export async function logoutLocal(): Promise<void> {
     await clearGrowthCachesForUser(u);
     await clearLearnCachesForUser(u);
   }
-  await AsyncStorage.multiRemove([STORAGE_USERNAME, STORAGE_EMAIL, STORAGE_AVATAR_URL, STORAGE_MOTTO, STORAGE_CURRENT_THEME]);
+  await AsyncStorage.multiRemove([
+    STORAGE_USERNAME,
+    STORAGE_EMAIL,
+    STORAGE_AVATAR_URL,
+    STORAGE_MOTTO,
+    STORAGE_CURRENT_THEME,
+    STORAGE_INTERVIEW_PREFS,
+    STORAGE_TARGET_ROLE,
+  ]);
 }
