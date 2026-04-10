@@ -7,7 +7,7 @@ import { UI } from '@/constants/theme';
 import { useThemeColor } from '@/hooks/use-theme-color';
 
 export function AppHeader(props: {
-  title: string;
+  title: string | React.ReactNode;
   /** 仅首页用抽屉菜单；其它页面用返回；无左侧按钮（如登录页仅标题）用 none */
   leading?: 'menu' | 'back' | 'none';
   onPressMenu?: () => void;
@@ -37,9 +37,13 @@ export function AppHeader(props: {
         </Pressable>
       )}
 
-      <ThemedText type="subtitle" style={[styles.title, props.titleStyle]} numberOfLines={1}>
-        {props.title}
-      </ThemedText>
+      {typeof props.title === 'string' ? (
+        <ThemedText type="subtitle" style={[styles.title, props.titleStyle]} numberOfLines={1}>
+          {props.title}
+        </ThemedText>
+      ) : (
+        <View style={[styles.titleNode, props.titleStyle as never]}>{props.title}</View>
+      )}
 
       <View style={styles.btn}>{props.right}</View>
     </View>
@@ -63,5 +67,6 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   title: { flex: 1, textAlign: 'center' },
+  titleNode: { flex: 1, alignItems: 'center', justifyContent: 'center' },
 });
 

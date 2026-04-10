@@ -11,6 +11,8 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { AppHeader } from '@/components/app/app-header';
+import { PageFrame } from '@/components/app/page-frame';
+import { WebShell } from '@/components/app/web-shell';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { AppButton } from '@/components/ui/button';
@@ -37,6 +39,25 @@ const CREAM_BG = '#FFF8F0';
 const CARD_CREAM = '#FFFBF5';
 const ACCENT_BLUE = '#6EB0F8';
 const BAR_BG = 'rgba(100, 80, 50, 0.10)';
+
+function withAlpha(color: string, alpha: number): string {
+  const a = Math.min(1, Math.max(0, alpha));
+  const c = String(color || '').trim();
+  const hex3 = /^#([0-9a-f]{3})$/i.exec(c);
+  if (hex3) {
+    const [r, g, b] = hex3[1].split('').map((x) => parseInt(x + x, 16));
+    return `rgba(${r}, ${g}, ${b}, ${a})`;
+  }
+  const hex6 = /^#([0-9a-f]{6})$/i.exec(c);
+  if (hex6) {
+    const n = parseInt(hex6[1], 16);
+    const r = (n >> 16) & 255;
+    const g = (n >> 8) & 255;
+    const b = n & 255;
+    return `rgba(${r}, ${g}, ${b}, ${a})`;
+  }
+  return c;
+}
 
 /** 解析报告中的「总结：/分析：」分点结构；无则返回 null，走旧版按行列表 */
 type ParsedSuggestionItem = { summary: string; analysis: string };
@@ -114,6 +135,7 @@ export default function ReportScreen() {
 
   const colorScheme = useColorScheme();
   const palette = Colors[colorScheme ?? 'light'];
+  const chevronColor = withAlpha(palette.icon, 0.55);
 
   const [roleTab, setRoleTab] = useState<RoleId>(() =>
     roleIdParam === 'web_frontend' ? 'web_frontend' : 'java_backend',
@@ -124,6 +146,17 @@ export default function ReportScreen() {
   const [error, setError] = useState<string | null>(null);
   const [resolvedConversationId, setResolvedConversationId] = useState<string | null>(null);
   const [completedByRole, setCompletedByRole] = useState({ java_backend: 0, web_frontend: 0 });
+  /** 单场报告：灰色解释默认收起（多维度 + 改进建议） */
+  const [openDimensionFeedback, setOpenDimensionFeedback] = useState<Record<string, boolean>>({});
+  const [openSuggestionAnalysis, setOpenSuggestionAnalysis] = useState<Record<string, boolean>>({});
+
+  const toggleDim = useCallback((key: string) => {
+    setOpenDimensionFeedback((m) => ({ ...m, [key]: !m[key] }));
+  }, []);
+
+  const toggleSug = useCallback((key: string) => {
+    setOpenSuggestionAnalysis((m) => ({ ...m, [key]: !m[key] }));
+  }, []);
 
   const cardChrome = useMemo(
     () => [styles.cardSurface, styles.cardShadow, { borderColor: palette.cardBorder, backgroundColor: CARD_CREAM }],
@@ -331,9 +364,11 @@ export default function ReportScreen() {
             </Card>
           </ScrollView>
         ) : report ? (
-          <ScrollView
-            contentContainerStyle={styles.body}
-            refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onPullSync} tintColor={ACCENT_BLUE} />}>
+          <WebShell>
+            <ScrollView
+              contentContainerStyle={styles.body}
+              refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onPullSync} tintColor={ACCENT_BLUE} />}>
+              <PageFrame gap={20}>
             <Card style={[styles.card, ...cardChrome]}>
               <CardHeader>
                 <ThemedText style={[styles.sectionHeading, { color: palette.text }]}>综合得分</ThemedText>
@@ -368,23 +403,40 @@ export default function ReportScreen() {
               </CardHeader>
               <CardBody>
                 <View style={{ gap: 14 }}>
-                  {report.dimensions.map((d) => (
-                    <View key={d.label} style={{ gap: 6 }}>
+                  {report.dimensions.map((d, idx) => {
+                    const dimKey = `${idx}-${d.label}`;
+                    const isOpen = !!openDimensionFeedback[dimKey];
+                    return (
+                    <View key={dimKey} style={{ gap: 6 }}>
                       <View style={styles.dimHead}>
                         <ThemedText style={[styles.dimLabel, { color: palette.text }]} numberOfLines={2}>
                           {d.label}
                         </ThemedText>
-                        <ThemedText style={[styles.dimScore, { color: palette.tint }]}>{d.score}</ThemedText>
+                        <View style={styles.dimRight}>
+                          <ThemedText style={[styles.dimScore, { color: palette.tint }]}>{d.score}</ThemedText>
+                          <Pressable
+                            onPress={() => toggleDim(dimKey)}
+                            hitSlop={10}
+                            style={({ pressed }) => [{ opacity: pressed ? 0.7 : 1 }]}>
+                            <IconSymbol
+                              name="chevron.right"
+                              size={18}
+                              weight="medium"
+                              color={chevronColor}
+                              style={{ transform: [{ rotate: isOpen ? '90deg' : '0deg' }] }}
+                            />
+                          </Pressable>
+                        </View>
                       </View>
                       <View style={[styles.barBg, { backgroundColor: BAR_BG }]}>
                         <View style={[styles.barFill, { width: `${Math.min(100, Math.max(0, d.score))}%`, backgroundColor: ACCENT_BLUE }]} />
                       </View>
-                      <FormattedFeedbackText
-                        text={d.feedback}
-                        style={{ color: palette.icon, lineHeight: 22 }}
-                      />
+                      {isOpen ? (
+                        <FormattedFeedbackText text={d.feedback} style={{ color: palette.icon, lineHeight: 22 }} />
+                      ) : null}
                     </View>
-                  ))}
+                    );
+                  })}
                 </View>
               </CardBody>
             </Card>
@@ -399,14 +451,30 @@ export default function ReportScreen() {
                     {suggestionsStructured.map((item, i) => {
                       const head = stripSuggestionDisplayLine(item.summary);
                       const body = stripSuggestionDisplayBlock(item.analysis);
+                      const sugKey = `structured-${i}-${head.slice(0, 16)}`;
+                      const isOpen = !!openSuggestionAnalysis[sugKey];
                       return (
                         <View key={`sg-${i}-${head.slice(0, 8)}`} style={{ gap: 8 }}>
-                          <ThemedText style={{ fontWeight: '700', lineHeight: 24, color: palette.text }}>
-                            {head || '—'}
-                          </ThemedText>
-                          {body ? (
-                            <ThemedText style={{ lineHeight: 22, color: palette.icon }}>{body}</ThemedText>
-                          ) : null}
+                          <View style={styles.suggestionHeadRow}>
+                            <ThemedText style={{ fontWeight: '700', lineHeight: 24, color: palette.text, flex: 1 }}>
+                              {head || '—'}
+                            </ThemedText>
+                            {body ? (
+                              <Pressable
+                                onPress={() => toggleSug(sugKey)}
+                                hitSlop={10}
+                                style={({ pressed }) => [{ opacity: pressed ? 0.7 : 1 }]}>
+                                <IconSymbol
+                                  name="chevron.right"
+                                  size={18}
+                                  weight="medium"
+                                  color={chevronColor}
+                                  style={{ transform: [{ rotate: isOpen ? '90deg' : '0deg' }] }}
+                                />
+                              </Pressable>
+                            ) : null}
+                          </View>
+                          {body && isOpen ? <ThemedText style={{ lineHeight: 22, color: palette.icon }}>{body}</ThemedText> : null}
                         </View>
                       );
                     })}
@@ -425,9 +493,33 @@ export default function ReportScreen() {
                     })}
                   </View>
                 ) : (
-                  <ThemedText style={{ color: palette.icon }}>
-                    {stripSuggestionDisplayBlock(report.suggestions || '') || '暂无'}
-                  </ThemedText>
+                  (() => {
+                    const block = stripSuggestionDisplayBlock(report.suggestions || '') || '暂无';
+                    const sugKey = 'fallback-block';
+                    const isOpen = !!openSuggestionAnalysis[sugKey];
+                    return (
+                      <View style={{ gap: 8 }}>
+                        <View style={styles.suggestionHeadRow}>
+                          <ThemedText style={{ fontWeight: '700', lineHeight: 24, color: palette.text, flex: 1 }}>
+                            解释
+                          </ThemedText>
+                          <Pressable
+                            onPress={() => toggleSug(sugKey)}
+                            hitSlop={10}
+                            style={({ pressed }) => [{ opacity: pressed ? 0.7 : 1 }]}>
+                            <IconSymbol
+                              name="chevron.right"
+                              size={18}
+                              weight="medium"
+                              color={chevronColor}
+                              style={{ transform: [{ rotate: isOpen ? '90deg' : '0deg' }] }}
+                            />
+                          </Pressable>
+                        </View>
+                        {isOpen ? <ThemedText style={{ color: palette.icon, lineHeight: 22 }}>{block}</ThemedText> : null}
+                      </View>
+                    );
+                  })()
                 )}
               </CardBody>
             </Card>
@@ -440,7 +532,9 @@ export default function ReportScreen() {
                   : ''}
               </ThemedText>
             ) : null}
-          </ScrollView>
+            </PageFrame>
+            </ScrollView>
+          </WebShell>
         ) : null}
       </SafeAreaView>
     </ThemedView>
@@ -512,9 +606,11 @@ const styles = StyleSheet.create({
     alignItems: 'flex-start',
     gap: 12,
   },
+  dimRight: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   dimLabel: { flex: 1, fontSize: 17, fontWeight: '800', lineHeight: 24 },
   dimScore: { fontWeight: '800', fontSize: 17 },
   barBg: { height: 10, borderRadius: 999, overflow: 'hidden' },
   barFill: { height: 10, borderRadius: 999 },
   footerMeta: { fontSize: 12, textAlign: 'center', marginTop: 4 },
+  suggestionHeadRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
 });

@@ -3,6 +3,8 @@ import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, View } 
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { AppHeader } from '@/components/app/app-header';
+import { PageFrame } from '@/components/app/page-frame';
+import { WebShell } from '@/components/app/web-shell';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { AppButton } from '@/components/ui/button';
@@ -170,7 +172,9 @@ export default function LearnPracticeReportScreen() {
             <ThemedText style={{ color: palette.icon, marginTop: 12 }}>加载中…</ThemedText>
           </View>
         ) : error ? (
-          <ScrollView contentContainerStyle={styles.body}>
+          <WebShell>
+            <ScrollView contentContainerStyle={styles.body}>
+              <PageFrame gap={20}>
             <Card style={[styles.card, ...cardChrome]}>
               <CardBody>
                 <ThemedText style={{ color: palette.text }}>{error}</ThemedText>
@@ -179,9 +183,13 @@ export default function LearnPracticeReportScreen() {
                 </View>
               </CardBody>
             </Card>
-          </ScrollView>
+              </PageFrame>
+            </ScrollView>
+          </WebShell>
         ) : detail ? (
-          <ScrollView contentContainerStyle={styles.body}>
+          <WebShell>
+            <ScrollView contentContainerStyle={styles.body}>
+              <PageFrame gap={20}>
             {refreshFeedbackError ? (
               <ThemedText style={{ color: '#c2410c', fontSize: 13, marginBottom: 4 }}>{refreshFeedbackError}</ThemedText>
             ) : null}
@@ -251,7 +259,9 @@ export default function LearnPracticeReportScreen() {
             })}
 
             <AppButton title="返回" onPress={() => router.back()} style={{ backgroundColor: ACCENT }} />
-          </ScrollView>
+              </PageFrame>
+            </ScrollView>
+          </WebShell>
         ) : null}
       </SafeAreaView>
     </ThemedView>

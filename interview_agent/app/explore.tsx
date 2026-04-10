@@ -3,6 +3,8 @@ import { ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { AppHeader } from '@/components/app/app-header';
+import { PageFrame } from '@/components/app/page-frame';
+import { WebShell } from '@/components/app/web-shell';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { AppButton } from '@/components/ui/button';
@@ -26,7 +28,9 @@ export default function ExploreScreen() {
       <SafeAreaView style={styles.container} edges={['top']}>
         <AppHeader title="题库与知识库" onPressMenu={() => router.back()} />
 
-        <ScrollView contentContainerStyle={styles.body}>
+        <WebShell>
+          <ScrollView contentContainerStyle={styles.body}>
+            <PageFrame gap={20}>
           <Card style={styles.card}>
             <CardHeader>
               <ThemedText type="defaultSemiBold">知识库（RAG 基础）</ThemedText>
@@ -60,7 +64,9 @@ export default function ExploreScreen() {
               <AppButton title="去开始一次面试" onPress={() => router.push('/roles')} />
             </CardBody>
           </Card>
-        </ScrollView>
+          </PageFrame>
+          </ScrollView>
+        </WebShell>
       </SafeAreaView>
     </ThemedView>
   );

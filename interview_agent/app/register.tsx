@@ -13,6 +13,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { TiltHeroImage } from '@/components/auth/tilt-hero-image';
 import { AppHeader } from '@/components/app/app-header';
+import { PageFrame } from '@/components/app/page-frame';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedTextInput } from '@/components/themed-text-input';
 import { ThemedView } from '@/components/themed-view';
@@ -76,7 +77,8 @@ export default function RegisterScreen() {
           keyboardShouldPersistTaps="handled"
           contentContainerStyle={[styles.scrollContent, Platform.OS === 'web' && styles.scrollContentWeb]}
           showsVerticalScrollIndicator={false}>
-          <View style={[styles.form, Platform.OS === 'web' && styles.formWeb]}>
+          <PageFrame>
+            <View style={[styles.form, Platform.OS === 'web' && styles.formWeb]}>
             <TiltHeroImage size={heroSize} source={require('@/logo/agent_wisdom.png')} />
 
             <ThemedTextInput
@@ -212,7 +214,8 @@ export default function RegisterScreen() {
 
           <View style={[styles.sloganBlock, Platform.OS === 'web' && styles.sloganBlockWeb]}>
             <ThemedText style={styles.slogan}>{SLOGAN}</ThemedText>
-          </View>
+            </View>
+          </PageFrame>
         </ScrollView>
       </SafeAreaView>
     </ThemedView>
@@ -233,6 +236,7 @@ const styles = StyleSheet.create({
   form: { gap: 12, paddingTop: 36, width: '100%' },
   formWeb: {
     maxWidth: 400,
+    alignSelf: 'center',
   },
   sloganBlock: {
     flexGrow: 1,

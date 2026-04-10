@@ -11,6 +11,8 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { AppHeader } from '@/components/app/app-header';
+import { PageFrame } from '@/components/app/page-frame';
+import { WebShell } from '@/components/app/web-shell';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { Card, CardBody, CardHeader } from '@/components/ui/card';
@@ -204,9 +206,11 @@ export default function GrowthScreen() {
           }
         />
 
-        <ScrollView
-          contentContainerStyle={styles.body}
-          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onPullSync} tintColor={ACCENT} />}>
+        <WebShell>
+          <ScrollView
+            contentContainerStyle={[styles.body]}
+            refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onPullSync} tintColor={ACCENT} />}>
+            <PageFrame gap={20}>
           <View style={styles.roleTabs}>
             {ROLES.map((r) => {
               const active = r.id === roleId;
@@ -383,7 +387,9 @@ export default function GrowthScreen() {
               ) : null}
             </>
           ) : null}
-        </ScrollView>
+          </PageFrame>
+          </ScrollView>
+        </WebShell>
       </SafeAreaView>
     </ThemedView>
   );

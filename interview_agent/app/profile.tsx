@@ -17,6 +17,8 @@ import { useFocusEffect, useRouter } from 'expo-router';
 import * as ImagePicker from 'expo-image-picker';
 
 import { AppHeader } from '@/components/app/app-header';
+import { PageFrame } from '@/components/app/page-frame';
+import { WebShell } from '@/components/app/web-shell';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedTextInput } from '@/components/themed-text-input';
 import { ThemedView } from '@/components/themed-view';
@@ -476,9 +478,11 @@ export default function ProfileScreen() {
             <ActivityIndicator size="large" color={palette.tint} />
           </View>
         ) : (
-          <ScrollView
-            contentContainerStyle={[styles.body, { backgroundColor: CREAM_BG }]}
-            refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={palette.tint} />}>
+          <WebShell>
+            <ScrollView
+              contentContainerStyle={[styles.body, { backgroundColor: CREAM_BG }]}
+              refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={palette.tint} />}>
+              <PageFrame gap={20}>
             {profileHint ? (
               <View style={[styles.hintBanner, { backgroundColor: palette.muted, borderColor: palette.cardBorder }]}>
                 <ThemedText style={{ color: palette.icon, fontSize: 13 }}>{profileHint}</ThemedText>
@@ -662,7 +666,9 @@ export default function ProfileScreen() {
                 <ThemedText style={{ color: palette.icon }}>›</ThemedText>
               </Pressable>
             </View>
-          </ScrollView>
+              </PageFrame>
+            </ScrollView>
+          </WebShell>
         )}
 
         <Modal visible={pwdOpen} transparent animationType="fade" onRequestClose={() => !pwdBusy && setPwdOpen(false)}>

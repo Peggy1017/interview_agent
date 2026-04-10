@@ -11,6 +11,7 @@ import {
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { AppHeader } from '@/components/app/app-header';
+import { PageFrame } from '@/components/app/page-frame';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedTextInput } from '@/components/themed-text-input';
 import { ThemedView } from '@/components/themed-view';
@@ -214,6 +215,7 @@ export default function LearnPracticeScreen() {
           </View>
         ) : error && questions.length === 0 ? (
           <ScrollView contentContainerStyle={styles.body}>
+            <PageFrame>
             <Card style={[styles.card, ...cardChrome]}>
               <CardBody>
                 <ThemedText style={{ color: palette.text }}>{error}</ThemedText>
@@ -222,9 +224,11 @@ export default function LearnPracticeScreen() {
                 </View>
               </CardBody>
             </Card>
+            </PageFrame>
           </ScrollView>
         ) : summary ? (
           <ScrollView contentContainerStyle={styles.body}>
+            <PageFrame>
             <Card style={[styles.card, ...cardChrome]}>
               <CardHeader>
                 <ThemedText type="defaultSemiBold">练习完成</ThemedText>
@@ -263,6 +267,7 @@ export default function LearnPracticeScreen() {
                 <AppButton title="返回个性化提升" onPress={() => router.back()} style={{ backgroundColor: ACCENT }} />
               </CardBody>
             </Card>
+            </PageFrame>
           </ScrollView>
         ) : (
           <KeyboardAvoidingView
@@ -280,7 +285,7 @@ export default function LearnPracticeScreen() {
               ]}
               keyboardShouldPersistTaps="handled"
               keyboardDismissMode="on-drag">
-              <View style={styles.practiceUpper}>
+              <PageFrame>
                 <ThemedText style={[styles.progress, { color: palette.icon }]}>
                   第 {currentIndex + 1} / {TOTAL} 题
                 </ThemedText>
@@ -373,8 +378,8 @@ export default function LearnPracticeScreen() {
                     </View>
                   </>
                 )}
-              </View>
               <View style={styles.practiceSpacer} />
+              </PageFrame>
             </ScrollView>
           </KeyboardAvoidingView>
         )}
@@ -393,7 +398,6 @@ const styles = StyleSheet.create({
     paddingTop: 20,
     paddingBottom: 32,
   },
-  practiceUpper: { gap: 22 },
   practiceSpacer: { flexGrow: 1, minHeight: 32 },
   cardBodyAir: { paddingTop: 14, paddingBottom: 16 },
   questionText: { fontSize: 16, lineHeight: 26 },

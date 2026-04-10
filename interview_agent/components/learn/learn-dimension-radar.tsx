@@ -106,8 +106,8 @@ export function LearnDimensionRadar({
     const maxChars = compact ? 8 : 10;
     const labelText = a.label.length > maxChars ? `${a.label.slice(0, maxChars - 1)}…` : a.label;
     const scoreText = String(Math.round(Math.max(0, Math.min(100, a.score))));
-    const fsLabel = compact ? 8 : 10;
-    const fsScore = compact ? 11 : 13;
+    const fsLabel = compact ? 12 : 14;
+    const fsScore = compact ? 15 : 17;
     return (
       <SvgText
         key={`lb-${i}`}
@@ -116,10 +116,10 @@ export function LearnDimensionRadar({
         textAnchor="middle"
         alignmentBaseline="middle"
         fontFamily={APP_FONT_FAMILY}>
-        <TSpan x={p.x} dy={compact ? -6 : -8} fill={labelFill} fontSize={fsLabel} fontWeight="600">
+        <TSpan x={p.x} dy={compact ? -6 : -8} fill={labelFill} fontSize={fsLabel} fontWeight="800">
           {labelText}
         </TSpan>
-        <TSpan x={p.x} dy={compact ? 13 : 16} fill={scoreFill} fontSize={fsScore} fontWeight="700">
+        <TSpan x={p.x} dy={compact ? 13 : 16} fill={scoreFill} fontSize={fsScore} fontWeight="900">
           {scoreText}
         </TSpan>
       </SvgText>
@@ -167,8 +167,8 @@ const styles = StyleSheet.create({
   wrapCompact: {
     marginBottom: 0,
   },
-  title: { marginBottom: 8, fontSize: 15 },
-  titleCompact: { marginBottom: 4, fontSize: 12 },
+  title: { marginBottom: 8, fontSize: 15, fontWeight: '800' },
+  titleCompact: { marginBottom: 4, fontSize: 13, fontWeight: '800' },
   svg: { alignSelf: 'center' },
   svgOverflow: { overflow: 'visible' as const },
   dimText: { opacity: 0.55 },

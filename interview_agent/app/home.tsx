@@ -1,10 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Image } from 'expo-image';
-import { Alert, Pressable, ScrollView, StyleSheet, View, useWindowDimensions } from 'react-native';
+import { Alert, Animated, Easing, Platform, Pressable, ScrollView, StyleSheet, View, useWindowDimensions } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { AppDrawer, type DrawerItem } from '@/components/app/app-drawer';
 import { AppHeader } from '@/components/app/app-header';
+import { PageFrame } from '@/components/app/page-frame';
+import { WebShell } from '@/components/app/web-shell';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { AppButton } from '@/components/ui/button';
@@ -20,7 +22,7 @@ import {
   getInterviewResumeParams,
 } from '@/lib/api/interviews';
 import { prefetchUserProfile } from '@/lib/api/user-profile';
-import { getAvatarUrl, getTargetRoleId, getUsername } from '@/lib/auth/session';
+import { getAvatarUrl, getMotto, getTargetRoleId, getUsername } from '@/lib/auth/session';
 import { getRole, sortRolesByPreference, type RoleId } from '@/lib/content/roles';
 import { prefetchInsightCaches } from '@/lib/insight-prefetch';
 import { useFocusEffect, useRouter } from 'expo-router';
@@ -32,12 +34,87 @@ const CARD_CREAM = '#FFFBF5';
 /** 快速进入面试：主色偏浅、降低饱和度 */
 const QUICK_ENTRY_BLUE = '#6EB0F8';
 
+function MarqueeTitle({ text, color }: { text: string; color: string }) {
+  const { width } = useWindowDimensions();
+  const isWeb = Platform.OS === 'web';
+  const trackW = Math.min(520, Math.max(240, Math.round(width * 0.46)));
+  /** 文字完全出入屏的额外留白（避免边缘残影） */
+  const EDGE_GAP = 24;
+
+  const x = useRef(new Animated.Value(0)).current;
+  const animRef = useRef<Animated.CompositeAnimation | null>(null);
+  const aliveRef = useRef(true);
+  const [textW, setTextW] = useState(0);
+
+  const restart = useCallback(() => {
+    animRef.current?.stop();
+    if (!isWeb || !text || textW <= 0) {
+      x.setValue(0);
+      return;
+    }
+    // 明确规定边界位置（以容器左边缘为 0）：
+    // - 起点：文字整体在右侧屏外（从 trackW + EDGE_GAP 开始向左进入）
+    // - 终点：文字整体在左侧屏外（滚到 -(textW + EDGE_GAP) 完全消失）
+    const startX = trackW + EDGE_GAP;
+    const endX = -(textW + EDGE_GAP);
+
+    // 速度：约 70px/s，最短 8s，最长 22s
+    const distance = Math.abs(startX - endX);
+    const duration = Math.max(8000, Math.min(22000, Math.round((distance / 70) * 1000)));
+
+    const runOnce = () => {
+      if (!aliveRef.current) return;
+      x.setValue(startX);
+      animRef.current = Animated.timing(x, { toValue: endX, duration, easing: Easing.linear, useNativeDriver: true });
+      animRef.current.start(({ finished }) => {
+        if (!finished || !aliveRef.current) return;
+        // 完全消失后立即从右侧重新开始
+        setTimeout(() => {
+          if (!aliveRef.current) return;
+          runOnce();
+        }, 0);
+      });
+    };
+
+    runOnce();
+  }, [isWeb, text, textW, trackW, x]);
+
+  useEffect(() => {
+    aliveRef.current = true;
+    // 首次进入/窗口变化时先把文字放到右侧屏外，避免出现“进来就裁掉一半”的闪烁
+    if (isWeb) x.setValue(trackW + EDGE_GAP);
+    restart();
+    return () => {
+      aliveRef.current = false;
+      animRef.current?.stop();
+    };
+  }, [EDGE_GAP, isWeb, restart, trackW, x]);
+
+  return (
+    <View style={{ width: trackW, overflow: 'hidden', height: 22, justifyContent: 'center' }}>
+      <Animated.View style={{ transform: [{ translateX: x }] }}>
+        <ThemedText
+          numberOfLines={1}
+          onLayout={(e) => {
+            const w = e.nativeEvent.layout.width;
+            if (Math.abs(w - textW) > 2) setTextW(w);
+          }}
+          style={{ color, fontWeight: '800', fontSize: 16, lineHeight: 20 }}>
+          {text}
+        </ThemedText>
+      </Animated.View>
+    </View>
+  );
+}
+
 export default function HomeScreen() {
   const router = useRouter();
   const scheme = useColorScheme();
   const palette = Colors[scheme ?? 'light'];
   const { width } = useWindowDimensions();
   const isWide = width >= 860;
+  /** Web 宽屏为常驻侧边栏，不需要左上角抽屉按钮 */
+  const showWebSidebar = Platform.OS === 'web' && width >= 980;
 
   const [drawerOpen, setDrawerOpen] = useState(false);
 
@@ -47,6 +124,7 @@ export default function HomeScreen() {
   /** 目标岗位下已完成面试场数 */
   const [completedForTargetRole, setCompletedForTargetRole] = useState<number | null>(null);
   const [avatarUri, setAvatarUri] = useState<string | null>(null);
+  const [motto, setMotto] = useState<string>('保持稳定输出，持续变强。');
 
   const interviewNavLock = useRef(false);
   /** 已登录用户进入首页后预拉一次个人资料，减轻「个人中心」首屏等待 */
@@ -91,6 +169,13 @@ export default function HomeScreen() {
       setAvatarUri(av && av.length > 0 ? av : null);
     } catch {
       setAvatarUri(null);
+    }
+
+    try {
+      const m = (await getMotto())?.trim();
+      if (m) setMotto(m);
+    } catch {
+      /* ignore */
     }
 
     const base = getApiBaseUrl();
@@ -199,9 +284,9 @@ export default function HomeScreen() {
     <ThemedView style={[styles.container, { backgroundColor: CREAM_BG }]}>
       <SafeAreaView style={[styles.container, { backgroundColor: CREAM_BG }]} edges={['top']}>
         <AppHeader
-          title="面面小智"
-          leading="menu"
-          onPressMenu={() => setDrawerOpen(true)}
+          title={Platform.OS === 'web' ? <MarqueeTitle text={motto} color={palette.text} /> : '面面小智'}
+          leading={showWebSidebar ? 'none' : 'menu'}
+          onPressMenu={showWebSidebar ? undefined : () => setDrawerOpen(true)}
           titleStyle={brandHeaderTitleStyle}
           right={
             <Pressable
@@ -222,10 +307,157 @@ export default function HomeScreen() {
           }
         />
 
-        <ScrollView contentContainerStyle={[styles.body, { backgroundColor: CREAM_BG }]}>
-          <View style={[styles.grid, isWide ? styles.gridWide : null]}>
-            <View style={[styles.heroStack, isWide && styles.heroStackWide]}>
-              <Card style={[styles.hero, styles.cardShadow, ...cardChrome]}>
+        <WebShell>
+          <ScrollView contentContainerStyle={[styles.body, { backgroundColor: CREAM_BG }]}>
+            <PageFrame gap={20}>
+              {Platform.OS !== 'web' ? (
+                <>
+                  <Card style={[styles.hero, styles.cardShadow, ...cardChrome]}>
+                    <CardHeader>
+                      <ThemedText type="subtitle" style={[styles.homeSectionHeading, styles.homeSectionHeadingShadow]}>
+                        欢迎回来
+                      </ThemedText>
+                      <ThemedText style={[styles.homeSectionSubtitle, { color: palette.icon }]}>
+                        随时可用的AI面试教练，助你提升求职竞争力
+                      </ThemedText>
+                    </CardHeader>
+                    <CardBody style={{ paddingTop: 0 }}>
+                      <View style={styles.personalRow}>
+                        <View style={[styles.personalCellBase, styles.personalCellTarget]}>
+                          <ThemedText style={[styles.personalLabel, { color: palette.icon }]}>目标岗位</ThemedText>
+                          <ThemedText numberOfLines={2} style={[styles.personalValue, { color: palette.text }]}>
+                            {targetRoleName}
+                          </ThemedText>
+                        </View>
+                        <View style={[styles.personalDivider, { backgroundColor: palette.cardBorder }]} />
+                        <View style={[styles.personalCellBase, styles.personalCellMetric]}>
+                          <ThemedText style={[styles.personalLabel, { color: palette.icon }]}>近期得分</ThemedText>
+                          <View style={styles.scoreLine}>
+                            <ThemedText style={[styles.personalValue, { color: palette.text }]}>
+                              {recentScoreLabel}
+                              {recentScoreLabel !== '—' && recentScoreLabel !== '暂无' ? (
+                                <ThemedText style={{ color: palette.icon, fontSize: 14, fontWeight: '600' }}> 分</ThemedText>
+                              ) : null}
+                            </ThemedText>
+                          </View>
+                        </View>
+                        <View style={[styles.personalDivider, { backgroundColor: palette.cardBorder }]} />
+                        <View style={[styles.personalCellBase, styles.personalCellMetric]}>
+                          <ThemedText style={[styles.personalLabel, { color: palette.icon }]}>已完成面试</ThemedText>
+                          <ThemedText style={[styles.personalValue, { color: palette.text }]}>
+                            {completedForTargetRole === null ? '—' : `${completedForTargetRole} 场`}
+                          </ThemedText>
+                        </View>
+                      </View>
+                    </CardBody>
+                  </Card>
+
+                  <Card style={[styles.card, styles.cardShadow, ...cardChrome]}>
+                    <CardHeader>
+                      <ThemedText
+                        type="subtitle"
+                        style={[styles.homeSectionHeading, styles.homeSectionHeadingShadow, { color: palette.text }]}>
+                        岗位选择
+                      </ThemedText>
+                      <ThemedText style={[styles.homeSectionSubtitle, { color: palette.icon }]}>
+                        选择岗位进入对应题库与评估标准
+                      </ThemedText>
+                    </CardHeader>
+                    <CardBody>
+                      <View style={styles.roleList}>
+                        {rolesOrderedForHome.map((r) => (
+                          <Pressable
+                            key={r.id}
+                            onPress={() => void openInterviewForRole(r.id)}
+                            style={({ pressed }) => [
+                              styles.roleRow,
+                              {
+                                borderColor: palette.cardBorder,
+                                backgroundColor: CREAM_BG,
+                                transform: [{ translateY: pressed ? 0 : -0.5 }],
+                                shadowOpacity: pressed ? 0.02 : 0.06,
+                              },
+                            ]}>
+                            <View style={styles.roleRowTop}>
+                              <View style={styles.roleTextCol}>
+                                <ThemedText type="defaultSemiBold">{r.name}</ThemedText>
+                                <ThemedText style={[styles.roleSubtitle, { color: palette.icon }]}>{r.subtitle}</ThemedText>
+                              </View>
+                              <View style={styles.roleEntryBtnWrap}>
+                                <AppButton
+                                  title="进入面试"
+                                  onPress={() => void openInterviewForRole(r.id)}
+                                  style={{ backgroundColor: QUICK_ENTRY_BLUE }}
+                                />
+                              </View>
+                            </View>
+                            <ScrollView
+                              horizontal
+                              showsHorizontalScrollIndicator={false}
+                              style={styles.tagRowBelow}
+                              contentContainerStyle={styles.tagRowBelowContent}>
+                              {r.coreStacks.slice(0, 4).map((t) => (
+                                <View
+                                  key={t}
+                                  style={[
+                                    styles.tag,
+                                    styles.tagCompact,
+                                    { backgroundColor: 'rgba(22,119,255,0.10)', borderColor: 'rgba(22,119,255,0.25)' },
+                                  ]}>
+                                  <ThemedText style={{ color: palette.tint, fontSize: 11, fontWeight: '700' }}>{t}</ThemedText>
+                                </View>
+                              ))}
+                            </ScrollView>
+                          </Pressable>
+                        ))}
+                      </View>
+                    </CardBody>
+                  </Card>
+
+                  <Card style={[styles.card, styles.cardShadow, ...cardChrome]}>
+                    <CardHeader>
+                      <ThemedText
+                        type="subtitle"
+                        style={[styles.homeSectionHeading, styles.homeSectionHeadingShadow, { color: palette.text }]}>
+                        快捷入口
+                      </ThemedText>
+                      <ThemedText style={[styles.homeSectionSubtitle, { color: palette.icon }]}>
+                        历史、成长、提升计划一站式
+                      </ThemedText>
+                    </CardHeader>
+                    <CardBody>
+                      <View style={styles.quickGrid}>
+                        {[
+                          { label: '历史面试记录', to: '/history' },
+                          { label: '能力总评', to: '/growth' },
+                          { label: '个性化学习提升', to: '/learn' },
+                          { label: '个人中心', to: '/profile' },
+                        ].map((x) => (
+                          <Pressable
+                            key={x.label}
+                            onPress={() => router.push(x.to as never)}
+                            style={({ pressed }) => [
+                              styles.quickTile,
+                              {
+                                backgroundColor: pressed ? palette.tint : CREAM_BG,
+                                borderColor: palette.cardBorder,
+                              },
+                            ]}>
+                            {({ pressed }) => (
+                              <ThemedText style={{ color: pressed ? '#fff' : palette.text, fontWeight: '800' }}>
+                                {x.label}
+                              </ThemedText>
+                            )}
+                          </Pressable>
+                        ))}
+                      </View>
+                    </CardBody>
+                  </Card>
+                </>
+              ) : (
+                <View style={[styles.grid, isWide ? styles.gridWide : null]}>
+                  <View style={[styles.heroStack, isWide && styles.heroStackWide]}>
+                    <Card style={[styles.hero, styles.cardShadow, ...cardChrome]}>
                 <CardHeader>
                   <ThemedText type="subtitle" style={[styles.homeSectionHeading, styles.homeSectionHeadingShadow]}>
                     欢迎回来
@@ -367,8 +599,11 @@ export default function HomeScreen() {
                 </View>
               </CardBody>
             </Card>
-          </View>
-        </ScrollView>
+            </View>
+              )}
+            </PageFrame>
+          </ScrollView>
+        </WebShell>
       </SafeAreaView>
 
       <AppDrawer open={drawerOpen} onClose={() => setDrawerOpen(false)} title="面面小智" sections={drawerSections} />

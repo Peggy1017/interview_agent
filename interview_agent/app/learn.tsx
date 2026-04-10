@@ -5,6 +5,8 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { LearnDimensionRadar } from '@/components/learn/learn-dimension-radar';
 import { AppHeader } from '@/components/app/app-header';
+import { PageFrame } from '@/components/app/page-frame';
+import { WebShell } from '@/components/app/web-shell';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { AppButton } from '@/components/ui/button';
@@ -282,7 +284,9 @@ export default function LearnScreen() {
     <ThemedView style={[styles.container, { backgroundColor: CREAM_BG }]}>
       <SafeAreaView style={[styles.container, { backgroundColor: CREAM_BG }]} edges={['top']}>
         <AppHeader title="个性化提升" onPressMenu={() => router.back()} />
-        <ScrollView contentContainerStyle={styles.body}>
+        <WebShell>
+          <ScrollView contentContainerStyle={styles.body}>
+            <PageFrame gap={20}>
           {loading ? (
             <View style={styles.center}>
               <ActivityIndicator size="large" color={ACCENT} />
@@ -305,7 +309,9 @@ export default function LearnScreen() {
             <>
               <Card style={[styles.card, ...cardChrome]}>
                 <CardHeader>
-                  <ThemedText type="defaultSemiBold">能力雷达</ThemedText>
+                  <ThemedText type="defaultSemiBold" style={styles.sectionTitle}>
+                    能力雷达
+                  </ThemedText>
                 </CardHeader>
                 <CardBody style={{ paddingTop: 0 }}>
                   {!radarOk ? (
@@ -410,7 +416,9 @@ export default function LearnScreen() {
 
               <Card style={[styles.card, ...cardChrome]}>
                 <CardHeader>
-                  <ThemedText type="defaultSemiBold">岗位练习</ThemedText>
+                  <ThemedText type="defaultSemiBold" style={styles.sectionTitle}>
+                    岗位练习
+                  </ThemedText>
                 </CardHeader>
                 <CardBody style={{ gap: 12 }}>
                   <View style={styles.roleRow}>
@@ -458,7 +466,9 @@ export default function LearnScreen() {
 
               <Card style={[styles.card, ...cardChrome]}>
                 <CardHeader>
-                  <ThemedText type="defaultSemiBold">历史练习记录</ThemedText>
+                  <ThemedText type="defaultSemiBold" style={styles.sectionTitle}>
+                    历史练习记录
+                  </ThemedText>
                   <ThemedText style={{ color: palette.icon, fontSize: 12, lineHeight: 18 }}>
                     仅展示已完成的岗位练习
                   </ThemedText>
@@ -529,7 +539,9 @@ export default function LearnScreen() {
               </Card>
             </>
           ) : null}
-        </ScrollView>
+          </PageFrame>
+          </ScrollView>
+        </WebShell>
       </SafeAreaView>
     </ThemedView>
   );
@@ -597,4 +609,5 @@ const styles = StyleSheet.create({
     alignItems: 'flex-start',
   },
   radarCol: { flex: 1, minWidth: 0 },
+  sectionTitle: { fontSize: 18, lineHeight: 24, fontWeight: '800' },
 });

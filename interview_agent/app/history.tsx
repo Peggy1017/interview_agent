@@ -14,6 +14,8 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { AppHeader } from '@/components/app/app-header';
+import { PageFrame } from '@/components/app/page-frame';
+import { WebShell } from '@/components/app/web-shell';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { AppButton } from '@/components/ui/button';
@@ -403,9 +405,11 @@ export default function HistoryScreen() {
       <SafeAreaView style={[styles.container, { backgroundColor: CREAM_BG }]} edges={['top']}>
         <AppHeader title="历史面试记录" onPressMenu={() => router.back()} />
 
-        <ScrollView
-          contentContainerStyle={[styles.body, { backgroundColor: CREAM_BG }]}
-          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={palette.tint} />}>
+        <WebShell>
+          <ScrollView
+            contentContainerStyle={[styles.body, { backgroundColor: CREAM_BG }]}
+            refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={palette.tint} />}>
+            <PageFrame gap={20}>
           {loading ? (
             <View style={styles.center}>
               <ActivityIndicator size="large" color={palette.tint} />
@@ -610,7 +614,9 @@ export default function HistoryScreen() {
             </Card>
           ) : null}
 
-        </ScrollView>
+            </PageFrame>
+          </ScrollView>
+        </WebShell>
       </SafeAreaView>
     </ThemedView>
   );

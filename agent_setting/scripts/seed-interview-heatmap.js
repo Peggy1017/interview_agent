@@ -171,17 +171,91 @@ function parseSeedUserIds() {
 function buildDemoDocsForUser(userId) {
   const today = startOfLocalDay(new Date());
   const docs = [];
-  let seq = 0;
-  for (let dayOffset = 2; dayOffset <= 120; dayOffset += 3) {
+
+  const randInt = (a, b) => a + Math.floor(Math.random() * (b - a + 1));
+  const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
+  const pick = (arr) => arr[randInt(0, arr.length - 1)];
+
+  const WEAKNESS_POOL = {
+    java_backend: [
+      '建议：把并发场景下的幂等、限流、降级链路讲得更完整。',
+      '建议：JVM（GC/内存模型/排查思路）可再系统梳理。',
+      '建议：分布式一致性（事务消息/最终一致/补偿）多结合案例。',
+      '建议：缓存一致性（双写/延迟双删/击穿雪崩）可以更量化。',
+      '建议：SQL 优化与索引选择可以更结构化表达（慢查询排查）。',
+    ],
+    web_frontend: [
+      '建议：性能优化用指标说话（LCP/CLS/TTI）并给出取舍。',
+      '建议：工程化（构建体积、拆包策略、监控）举例更具体。',
+      '建议：状态管理与数据请求缓存策略可总结成套路。',
+      '建议：可访问性与组件封装的边界/规范表达更清晰。',
+      '建议：异常处理与可观测性（埋点/上报/回放）可补充落地。',
+    ],
+  };
+
+  /**
+   * 生成过去约一年内的不规则分布：
+   * - 保证左侧（更早月份）也有数据
+   * - 近期更密集，远期更稀疏
+   * - 有“爆发日”(3-8场)与普通日(1-3场)混合，避免规则条纹
+   */
+  const totalDays = 365;
+  const chosen = new Set();
+  const days = [];
+
+  const addDayOffset = (off) => {
+    const o = clamp(Math.floor(off), 2, totalDays);
+    if (chosen.has(o)) return false;
+    chosen.add(o);
+    days.push(o);
+    return true;
+  };
+
+  // 近期：更密集（约 70 天）
+  while (days.length < 70) addDayOffset(randInt(2, 70));
+  // 中期：适中（约 160 天）
+  while (days.length < 120) addDayOffset(randInt(71, 160));
+  // 远期：再多添一些（约 365 天）——明显填满热力图左侧
+  while (days.length < 240) addDayOffset(randInt(161, 365));
+
+  // 兜底：确保最左侧（更早几个月）一定有点，不会整片空白
+  // 手动撒一些“锚点日”，再叠加随机日，整体仍不规则
+  [220, 245, 270, 295, 320, 345, 360].forEach((off) => addDayOffset(off));
+
+  days.sort((a, b) => a - b);
+
+  for (const dayOffset of days) {
     const day = new Date(today);
     day.setDate(day.getDate() - dayOffset);
     const sod = startOfLocalDay(day);
-    const perDay = 1 + (dayOffset % 5);
+
+    const burst = Math.random() < 0.18; // 少量爆发日
+    const isFar = dayOffset >= 180; // 更早的数据：密度提高但避免太夸张
+    const perDay = burst
+      ? randInt(3, 8)
+      : isFar
+        ? randInt(1, 4) // 左侧再多一些不规则的小峰值
+        : randInt(1, 3);
+
+    // 当天随机的时间点（更不规则）
+    const usedMinute = new Set();
     for (let k = 0; k < perDay; k++) {
+      let minuteOfDay = randInt(8 * 60, 22 * 60); // 8:00 - 22:00
+      // 避免完全重合（最多尝试几次）
+      for (let t = 0; t < 6 && usedMinute.has(minuteOfDay); t++) {
+        minuteOfDay = randInt(8 * 60, 22 * 60);
+      }
+      usedMinute.add(minuteOfDay);
+
       const completedAt = new Date(sod);
-      completedAt.setMinutes(10 + k * 4, k * 13, 0);
-      seq += 1;
-      const roleId = k % 2 === 0 ? 'java_backend' : 'web_frontend';
+      completedAt.setMinutes(minuteOfDay, randInt(0, 59), 0);
+
+      const roleId = Math.random() < 0.55 ? 'java_backend' : 'web_frontend';
+      const base = roleId === 'java_backend' ? 62 : 60;
+      const trend = clamp(18 - Math.floor(dayOffset / 18), -6, 18); // 越近分数略高
+      const noise = randInt(-14, 14);
+      const score = clamp(base + trend + noise, 35, 96);
+
       docs.push({
         userId,
         aiId: 'interview-coach',
@@ -189,11 +263,8 @@ function buildDemoDocsForUser(userId) {
         title: ROLE_TITLES[roleId],
         completed: true,
         completedAt,
-        score: 58 + ((seq * 7) % 38),
-        weaknesses:
-          roleId === 'java_backend'
-            ? '演示数据：JVM 调优与分布式一致性可系统梳理。'
-            : '演示数据：性能指标与工程化（构建、监控）可多说实例。',
+        score,
+        weaknesses: pick(WEAKNESS_POOL[roleId]),
         createdAt: completedAt,
         updatedAt: completedAt,
       });
