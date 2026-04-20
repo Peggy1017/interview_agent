@@ -1,6 +1,19 @@
 # agent_setting（后端 + AI 调试）
 
-Express + MongoDB + Socket.IO，并集成 **本地知识库检索**、**Markdown 提示词**、**MCP（stdio）** 供 Cursor 等客户端调试 RAG。
+Express + MongoDB + Socket.IO，并集成 **Markdown 提示词**、**RAG（默认同源 Java + ES，可回落本地文件）**、**MCP（stdio）**。
+
+## RAG 知识库
+
+在 `.env` 中设置 **`AI_INTERVIEWER_BASE_URL`**（如 `http://localhost:8080`）后，`lib/knowledge.js`、`/api/knowledge/search`、`/api/ai/*` 的 RAG、MCP `knowledge_search` 均会调用 **`POST /knowledge-document/rag-search`**（查询改写 + ES 混合检索 + MySQL 整篇文档），与 **`/interview-message/chat`** 内检索一致。设置 **`RAG_USE_LOCAL_FILES=true`** 或未配置基址时，仍使用本地 `knowledges/` 关键词；本地模式下若岗位子目录无文件会回退全库扫描。
+
+| 能力 | 说明 |
+|------|------|
+| **建库** | Java：`POST /knowledge-document/upload-batch`，`file` = `.zip`（内为 `.md`）→ MySQL + ES `markdown_doc` |
+| **仅检索（给 Node/MCP 用）** | Java：`POST /knowledge-document/rag-search`，JSON `query` / `limit` / `improveQuery` |
+| **流式面试** | Java：`POST /interview-message/chat`（SSE） |
+| **本地兜底** | `knowledges/` + `RAG_USE_LOCAL_FILES=true` 或未配置 `AI_INTERVIEWER_BASE_URL` |
+
+端口见 `AI_Interviewer/.../application-dev.yml`（常见 **8080**）。详见 `.env.example`。
 
 ## 目录结构
 
@@ -9,12 +22,13 @@ agent_setting/
 ├── index.js              # 主服务入口（REST + Socket.IO）
 ├── .env                  # 环境变量（勿提交密钥）
 ├── lib/
-│   ├── knowledge.js      # 扫描 knowledges/，关键词检索
+│   ├── knowledge.js      # RAG 入口：Java rag-search 或本地关键词
+│   ├── java-rag.js       # 调用 AI_Interviewer /knowledge-document/rag-search
 │   ├── prompts.js        # 读取 prompts/*.md
 │   └── aiContext.js      # 组装 system + RAG 片段
 ├── prompts/              # 可编辑的系统提示词（.md）
 │   └── interview-coach.md
-├── knowledges/           # 知识库原文（默认只索引 .md / .txt）
+├── knowledges/           # 本地调试用知识原文（默认只索引 .md / .txt；正式库见 Java 上传）
 ├── mcp/
 │   └── interview-knowledge-mcp.js   # MCP stdio 服务
 ├── scripts/
@@ -32,6 +46,8 @@ agent_setting/
 | `npm run check:ai` | 检查知识库索引与提示词、`buildInterviewContext` 是否正常 |
 
 ## HTTP（调试）
+
+以下为 **Node 服务**（默认 `PORT`，如 3000）。**Elasticsearch / 上传 ZIP** 在 **AI_Interviewer** 中，不在此端口。
 
 - `GET /api/knowledge/stats`
 - `POST /api/knowledge/search` — `{ "query": "关键词", "limit": 10 }`
@@ -65,10 +81,10 @@ curl.exe -s -X POST http://localhost:3000/api/ai/chat -H "Content-Type: applicat
 依赖：`@modelcontextprotocol/sdk`（已写入 `package.json`）。
 
 - **Tools**：`knowledge_search`、`knowledge_stats`、`list_prompts`、`get_prompt`、`build_ai_context`
-- **Prompts**：`interview_with_rag`（将系统提示词 + RAG + 候选人陈述拼成一条 user 消息）
+- **Prompts**：`interview_with_rag`（系统提示词 + **本地** RAG + 候选人陈述拼成一条 user 消息）
 
 详见 **[docs/MCP.md](./docs/MCP.md)**。
 
 ## 环境变量（知识库）
 
-见根目录 `.env.example`。若 `knowledges` 体积极大，请缩小 `KNOWLEDGE_EXT` 或单独指定 `KNOWLEDGE_ROOT` 到精修文档目录。
+见根目录 `.env.example`。`KNOWLEDGE_*` 仅影响 **本地** `knowledges/` 扫描与 MCP/Express 调试 RAG；**生产形态**的向量与全文索引以 Java 上传与 ES 为准。若本地 `knowledges` 体积极大，请缩小 `KNOWLEDGE_EXT` 或单独指定 `KNOWLEDGE_ROOT`。

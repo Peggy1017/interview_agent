@@ -1347,7 +1347,9 @@ app.post('/api/coins/daily-login', async (req, res) => {
 
 // ==================== 结束虚拟货币系统 API ====================
 
-// ==================== AI / 知识库 / 提示词（调试与 RAG） ====================
+// ==================== AI / 知识库 / 提示词（对齐 AI_Interviewer 时可走 Java） ====================
+// RAG：lib/knowledge.js（配置 AI_INTERVIEWER_BASE_URL → Java rag-search，否则本地 knowledges）。
+// 面试流：INTERVIEW_USE_JAVA=true 且已配基址时 → Java /interview-message/chat；否则 Node llm + prompts。
 const knowledge = require('./lib/knowledge');
 const promptLoader = require('./lib/prompts');
 const aiContext = require('./lib/aiContext');
@@ -1357,6 +1359,8 @@ const interviewReportLib = require('./lib/interview-report');
 const growthInsightLib = require('./lib/growth-insight');
 const interviewMeta = require('./lib/interview-meta');
 const interviewDocumentLib = require('./lib/interview-document');
+const aiInterviewerClient = require('./lib/ai-interviewer-client');
+const interviewJavaBridge = require('./lib/interview-java-bridge');
 const multer = require('multer');
 const uploadInterviewVoice = multer({
   storage: multer.memoryStorage(),
@@ -1370,6 +1374,17 @@ const uploadInterviewDocument = multer({
     const n = String(file.originalname || '').toLowerCase();
     if (/\.(pdf|docx|doc)$/i.test(n)) return cb(null, true);
     cb(new Error('仅支持 .pdf、.doc、.docx 文件'));
+  },
+});
+
+/** 知识库 ZIP → 转发 AI_Interviewer /knowledge-document/upload-batch（字段名 file） */
+const uploadKnowledgeZipMw = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 50 * 1024 * 1024 },
+  fileFilter: (req, file, cb) => {
+    const n = String(file.originalname || '').toLowerCase();
+    if (n.endsWith('.zip')) return cb(null, true);
+    cb(new Error('仅支持 .zip'));
   },
 });
 
@@ -1395,6 +1410,22 @@ app.post('/api/knowledge/search', async (req, res) => {
       limit: limit != null ? Number(limit) : 15,
     });
     res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+/** POST /api/knowledge/upload-zip — multipart 字段 file，转发 Java 建库（需 AI_INTERVIEWER_BASE_URL） */
+app.post('/api/knowledge/upload-zip', uploadKnowledgeZipMw.single('file'), async (req, res) => {
+  try {
+    if (!aiInterviewerClient.isConfigured()) {
+      return res.status(400).json({ error: '未配置 AI_INTERVIEWER_BASE_URL' });
+    }
+    if (!req.file?.buffer) {
+      return res.status(400).json({ error: '缺少 multipart 字段 file（.zip）' });
+    }
+    const message = await aiInterviewerClient.uploadKnowledgeZip(req.file.buffer, req.file.originalname);
+    res.json({ ok: true, message });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -1510,6 +1541,51 @@ async function handleInterviewChatStream(res, body, opts) {
     const uid = String(bodyUserId || '').trim();
     const aiId = String(bodyAiId || promptName || 'interview-coach').trim();
     const roleIdMeta = String(bodyRoleId || 'java_backend').trim();
+    const convIdEarly = bodyConvId ? String(bodyConvId).trim() : '';
+
+    if (aiInterviewerClient.useJavaInterview()) {
+      let conversationId = null;
+      let history = [];
+      if (uid) {
+        if (convIdEarly && mongoose.Types.ObjectId.isValid(convIdEarly)) {
+          const conv = await InterviewConversation.findOne({ _id: convIdEarly, userId: uid });
+          if (!conv) {
+            res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+            res.write(
+              `data: ${JSON.stringify({ type: 'error', message: 'Conversation not found or access denied' })}\n\n`,
+            );
+            return res.end();
+          }
+          conversationId = conv._id;
+          const turns = await InterviewTurn.find({ conversationId }).sort({ createdAt: 1 }).lean();
+          history = turns.map((t) => ({ role: t.role, content: t.content }));
+        } else {
+          const conv = await InterviewConversation.create({
+            userId: uid,
+            aiId: 'interview-coach-java',
+            roleId: roleIdMeta,
+            title: '模拟面试（Java）',
+          });
+          conversationId = conv._id;
+        }
+      }
+      const fullText = await interviewJavaBridge.streamJavaInterviewToSse(res, {
+        userMessage: msg,
+        roleId: roleIdMeta,
+        history,
+        conversationId: conversationId ? String(conversationId) : null,
+        userTranscript: opts?.userTranscript,
+      });
+      if (uid && conversationId) {
+        await InterviewTurn.insertMany([
+          { conversationId, userId: uid, role: 'user', content: msg },
+          { conversationId, userId: uid, role: 'assistant', content: fullText || '' },
+        ]);
+        await InterviewConversation.updateOne({ _id: conversationId }, { $set: { updatedAt: new Date() } });
+      }
+      return;
+    }
+
     const feedbackMode = await resolveInterviewFeedbackMode(uid, body);
     const interviewLanguage = await resolveInterviewLanguage(uid, body);
     const completedFlag = interviewCompleted === true || interviewCompleted === 'true';

@@ -19,6 +19,8 @@
 | `learn-practice-questions-*-*.md` + `learn-practice-questions-shared.md` | 练习 **出题**：专条 + 共通 |
 | `feedback.md` | 收尾综合评分主文件；再按岗追加短句；缺省时加载 `feedback-web.md` / `feedback-java.md`（**专条**）并追加 **`feedback-fallback-shared.md`**（雷达与评分模板） |
 
-知识库请放入 `knowledges/java_backend/` 与 `knowledges/web_frontend/`，RAG 按岗位隔离检索。
+**本地调试**：知识库可放入 `knowledges/java_backend/` 与 `knowledges/web_frontend/`，由 `aiContext.js` 按岗位路径前缀做关键词 RAG。
+
+**正式环境**：与 **AI_Interviewer** 对齐时，用 **`POST /knowledge-document/upload-batch`** 上传含 `.md` 的 **ZIP** 写入 **MySQL + Elasticsearch**；App 侧模拟面试流式回复走 **`POST /interview-message/chat`**（SSE），检索为 ES **全文 + 向量混合**，与上述本地目录无自动同步。
 
 `base_prompt.md` 为编写/审阅其它 prompts 时的风格约定，**不**由服务端自动加载。

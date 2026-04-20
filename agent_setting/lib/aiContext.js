@@ -1,5 +1,8 @@
 /**
  * 组装「系统提示词 + 知识库片段」，便于在后端或调试工具里对接大模型。
+ *
+ * 片段由 lib/knowledge.js 提供：若配置 `AI_INTERVIEWER_BASE_URL` 则走 Java `rag-search`（ES 混合检索），
+ * 否则为本地 knowledges 关键词检索。
  */
 const knowledge = require('./knowledge');
 const prompts = require('./prompts');
@@ -67,6 +70,29 @@ async function loadInterviewCoachSystemPrompt(roleId, promptNameOrAiId) {
 function knowledgePathPrefixForRole(roleId) {
   const rid = normalizeInterviewRoleId(roleId);
   return rid === 'web_frontend' ? 'web_frontend' : 'java_backend';
+}
+
+function countFilesUnderKnowledgePrefix(files, prefix) {
+  const base = String(prefix || '')
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/\/$/, '');
+  if (!base) return files.length;
+  const p = `${base}/`;
+  return files.filter(({ rel }) => {
+    const r = rel.replace(/\\/g, '/');
+    return r === base || r.startsWith(p);
+  }).length;
+}
+
+/**
+ * 若 `java_backend/` 或 `web_frontend/` 下没有任何已索引文件，则不再加路径前缀（全库关键词检索），
+ * 避免知识库平铺在根目录或其它文件夹时 RAG 永远为空。若对应子目录有文件，仍按岗位隔离。
+ */
+async function resolveInterviewKnowledgePathPrefix(roleId) {
+  const ideal = knowledgePathPrefixForRole(roleId);
+  const files = await knowledge.getIndexedFiles();
+  return countFilesUnderKnowledgePrefix(files, ideal) > 0 ? ideal : '';
 }
 
 /**
@@ -486,7 +512,7 @@ async function buildInterviewContext(opts = {}) {
   const userMessage = String(opts.userMessage || '').trim();
   const ragIntent = inferRagIntent({ ...opts, roleId });
   const ragLimit = Math.min(20, Math.max(1, opts.ragLimit ?? 6));
-  const pathPrefix = knowledgePathPrefixForRole(roleId);
+  const pathPrefix = await resolveInterviewKnowledgePathPrefix(roleId);
   const interviewLanguage = opts.interviewLanguage === 'en' ? 'en' : 'zh';
   let hits = [];
   let ragBlock = '';
@@ -515,7 +541,7 @@ async function buildInterviewContextWithHistory(opts = {}) {
   const userMessage = String(opts.userMessage || '').trim();
   const ragIntent = inferRagIntent({ ...opts, roleId });
   const ragLimit = Math.min(20, Math.max(1, opts.ragLimit ?? 6));
-  const pathPrefix = knowledgePathPrefixForRole(roleId);
+  const pathPrefix = await resolveInterviewKnowledgePathPrefix(roleId);
   const history = Array.isArray(opts.history) ? opts.history : [];
   const interviewLanguage = opts.interviewLanguage === 'en' ? 'en' : 'zh';
 
@@ -548,6 +574,7 @@ module.exports = {
   buildInterviewContextWithHistory,
   resolveInterviewPromptKey,
   knowledgePathPrefixForRole,
+  resolveInterviewKnowledgePathPrefix,
   normalizeInterviewRoleId,
   inferRagIntent,
   buildRagRetrievalQuery,

@@ -191,17 +191,20 @@ const KB_PATH_INCLUDE = {
  * @param {number} maxTotal
  */
 async function mergeRagHits(rid, queries, maxTotal) {
-  const include = KB_PATH_INCLUDE[rid];
+  let include = KB_PATH_INCLUDE[rid];
   const seen = new Set();
   const out = [];
   for (const rawQ of queries) {
     const q = String(rawQ || '').trim();
     if (!q) continue;
-    const { hits } = await knowledge.searchKnowledge(q, {
-      limit: 14,
-      snippetChars: 750,
-      pathIncludeAny: include,
-    });
+    const opts = { limit: 14, snippetChars: 750 };
+    if (include && include.length) Object.assign(opts, { pathIncludeAny: include });
+    let { hits } = await knowledge.searchKnowledge(q, opts);
+    if (hits.length === 0 && include && include.length) {
+      const wide = await knowledge.searchKnowledge(q, { limit: 14, snippetChars: 750 });
+      hits = wide.hits;
+      if (hits.length > 0) include = null;
+    }
     for (const h of hits) {
       if (seen.has(h.path)) continue;
       seen.add(h.path);

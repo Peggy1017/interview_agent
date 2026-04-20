@@ -5,9 +5,11 @@
 - **Java 后端** → **`interview-coach-java.md`** + **`interview-coach-shared.md`**（默认 `aiId=interview-coach` 且 `roleId=java_backend`）。
 - **Web 前端** → **`interview-coach-web.md`** + **`interview-coach-shared.md`**（`roleId=web_frontend`）。
 
-知识库 RAG 仅检索对应子目录：
+**Node / Express 路径**：知识库 RAG（`aiContext.js`）仅检索本地 `knowledges/` 下对应子目录：
 
 - 后端：`knowledges/java_backend/`
 - 前端：`knowledges/web_frontend/`
+
+若面试走 **AI_Interviewer**，检索来自 **Elasticsearch**（由 **`POST /knowledge-document/upload-batch`** 上传 ZIP 建库），与上述目录无自动同步。
 
 若直接指定其它 `aiId`（自定义文件名），则不再自动按岗位切换，仍以你指定的提示词为准。

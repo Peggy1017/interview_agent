@@ -2,6 +2,10 @@
 
 面试陪练应用：前端为 **Expo / React Native**（`interview_agent/`），后端为 **Express + MongoDB + Socket.IO**（`agent_setting/`），含本地知识库与 AI 对话能力。
 
+更完整的“开源代码与组件使用情况说明 / 作品安装说明 / 设计思路 / 重点难点”见：
+
+- [`docs/PROJECT_OVERVIEW.md`](docs/PROJECT_OVERVIEW.md)
+
 ## 环境要求
 
 - [Node.js](https://nodejs.org/)（建议 **LTS**，如 20.x）
@@ -17,6 +21,7 @@
 |------|------|
 | `interview_agent/` | Expo 客户端（`npm start` 启动） |
 | `agent_setting/` | Node 后端（`npm start`，默认端口 `3000`） |
+| `AI_Interviewer/AI_Interviewer/` | Java（Spring Boot）RAG：建库（zip→Mongo+ES）、统一检索、面试 SSE（可选但推荐） |
 
 ## 安装与运行
 
@@ -49,6 +54,29 @@ npm start
 ```
 
 在终端按 `w` 打开 Web，或用手机 Expo Go 扫描二维码（需与电脑网络可达）。
+
+### 3. （可选但推荐）Java RAG + Elasticsearch：`AI_Interviewer`
+
+当你希望获得更好的检索效果（BM25 + 向量 + RRF 融合）并让面试与检索“同源一致”时，建议启用该服务。
+
+- 准备：JDK 17、Elasticsearch、以及 Java 的 `application-dev.yml` 中对应的 MongoDB/ES/大模型配置（或用环境变量覆盖）。
+- 启动（示例）：
+
+```powershell
+cd D:\Desktop\interview_agent\AI_Interviewer\AI_Interviewer
+mvn spring-boot:run
+```
+
+然后在 `agent_setting/.env` 中设置：
+
+```text
+AI_INTERVIEWER_BASE_URL=http://localhost:8080
+```
+
+启用后：
+
+- Node 的知识库检索会调用 `POST /knowledge-document/rag-search`
+- 可通过 Node 转发 `POST /api/knowledge/upload-zip`（multipart 字段名 `file`）调用 Java `upload-batch` 建库
 
 ### 3. 不要提交的文件
 

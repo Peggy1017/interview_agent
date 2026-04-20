@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * MCP（stdio）服务：供 Cursor / Claude Desktop 等通过 MCP 调试「知识库检索 + 提示词」。
- * 注意：stdio 模式下请勿向 stdout 打印日志，否则会破坏 JSON-RPC；调试请用 console.error。
+ * MCP（stdio）：提示词 + 知识检索。若配置了 AI_INTERVIEWER_BASE_URL，knowledge_search 走 Java rag-search（ES）；
+ * 否则扫描 knowledges/ 关键词。注意：stdio 下勿向 stdout 打日志；调试用 console.error。
  */
 require('dotenv').config({ path: require('path').join(__dirname, '..', '.env') });
 
@@ -21,9 +21,9 @@ const server = new McpServer({
 server.registerTool(
   'knowledge_search',
   {
-    title: '搜索本地知识库',
+    title: '搜索知识库',
     description:
-      '在 knowledges 目录下已索引的文本文件中按关键词检索（默认 .md/.txt）。用于 RAG 调试。',
+      '已配置 AI_INTERVIEWER_BASE_URL 时调用 Java /knowledge-document/rag-search（ES 混合检索）；否则本地 knowledges 关键词。',
     inputSchema: {
       query: z.string().describe('检索关键词或短句'),
       limit: z.number().int().min(1).max(50).optional().describe('返回条数，默认 12'),
@@ -33,6 +33,7 @@ server.registerTool(
     const r = await knowledge.searchKnowledge(query, { limit: limit ?? 12 });
     const text = JSON.stringify(
       {
+        backend: r.backend,
         root: r.root,
         totalIndexed: r.totalIndexed,
         hits: r.hits,
@@ -48,7 +49,7 @@ server.registerTool(
   'knowledge_stats',
   {
     title: '知识库索引统计',
-    description: '返回知识库根目录、扩展名、文件数量上限等配置与当前索引文件数。',
+    description: 'ragBackend（java|local）、本地文件索引配置与当前本地文件数；Java 模式下本地文件数仅作参考。',
   },
   async () => {
     const cfg = knowledge.getStatsSync();
@@ -93,7 +94,7 @@ server.registerTool(
   'build_ai_context',
   {
     title: '组装调试上下文',
-    description: '合并系统提示词 + 与用户消息相关的知识库片段，便于对接大模型调试。',
+    description: '合并系统提示词 + 与用户消息相关的本地文件知识库片段，便于对接大模型调试（非 ES RAG）。',
     inputSchema: {
       userMessage: z.string().describe('用户或候选人上一句输入，用于检索知识库'),
       promptName: z.string().optional().describe('提示词名，默认 interview-coach'),
@@ -116,9 +117,9 @@ server.registerTool(
 server.registerPrompt(
   'interview_with_rag',
   {
-    title: '模拟面试（含知识库检索）',
+    title: '模拟面试（含本地知识库检索）',
     description:
-      '读取 prompts 中的系统提示词，按候选人陈述检索 knowledges，拼成一条 user 消息（含系统与 RAG 段落）。',
+      '读取 prompts 中的系统提示词，按候选人陈述检索本地 knowledges，拼成一条 user 消息。生产环境面试+RAG 请对接 Java /interview-message/chat。',
     argsSchema: {
       userMessage: z.string().describe('候选人上一句陈述或你的追问上下文'),
       promptName: z.string().optional().describe('提示词文件名（不含路径），默认 interview-coach'),

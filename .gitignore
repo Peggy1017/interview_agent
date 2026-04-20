@@ -28,6 +28,7 @@ Thumbs.db
 # 本地 RAG 知识库（体积大、不提交；clone 后在本地自行放入或从备份同步）
 agent_setting/knowledges/
 
+AI_Interviewer/
 # Native / signing (Expo prebuild)
 *.jks
 *.p8

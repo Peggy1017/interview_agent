@@ -1,9 +1,10 @@
 /**
- * 本地知识库：从 knowledges/ 目录扫描文本类文件，供 RAG 检索与 MCP 调试。
- * 默认只索引 .md / .txt，避免把整个 Spring 源码树当作文本扫入（可通过环境变量扩展）。
+ * 知识库检索：默认在设置 `AI_INTERVIEWER_BASE_URL` 时走 **AI_Interviewer（Java + ES 混合检索）**；
+ * 设置 `RAG_USE_LOCAL_FILES=true` 或未配置基址时走本地 `knowledges/` 关键词扫描。
  */
 const fs = require('fs').promises;
 const path = require('path');
+const javaRag = require('./java-rag');
 
 function getConfig() {
   const root =
@@ -37,9 +38,6 @@ function getConfig() {
 let fileListCache = null;
 let cacheTime = 0;
 
-/**
- * 递归收集符合扩展名、大小限制的文件路径（相对 knowledge root）
- */
 async function buildFileList() {
   const cfg = getConfig();
   const files = [];
@@ -99,13 +97,44 @@ function invalidateCache() {
 }
 
 /**
- * 简单关键词检索：路径命中加权 + 正文子串命中；返回截断片段。
  * @param {string} query
  * @param {{ limit?: number, snippetChars?: number, pathPrefix?: string, pathIncludeAny?: string[] }} opts
- * @param {string} [opts.pathPrefix] 仅检索相对路径以此前缀开头的文件（如 java_backend/ 或 web_frontend/），避免前后端知识混用
- * @param {string[]} [opts.pathIncludeAny] 相对路径（大小写不敏感）须 **包含其中任一字串** 才参与检索，用于按知识库子目录（如 JavaGuide-main / front-end-interview-handbook-main）隔离岗位
  */
-async function searchKnowledge(query, opts = {}) {
+async function searchKnowledgeJava(query, opts = {}) {
+  const limit = Math.min(50, Math.max(1, opts.limit ?? 15));
+  const snippetChars = Math.min(16000, Math.max(200, opts.snippetChars ?? 600));
+  const q = String(query || '').trim();
+  if (!q) {
+    return {
+      hits: [],
+      totalIndexed: 0,
+      root: javaRag.getJavaBaseUrl(),
+      pathPrefix: null,
+      backend: 'java',
+    };
+  }
+  const improveQuery = !/^(0|false|no)$/i.test(String(process.env.RAG_JAVA_IMPROVE_QUERY ?? 'true').trim());
+  const docs = await javaRag.ragSearchFromJava(q, {
+    limit,
+    improveQuery,
+    timeoutMs: parseInt(process.env.RAG_JAVA_TIMEOUT_MS || '120000', 10),
+  });
+  const hits = javaRag.documentsToHits(docs, snippetChars).slice(0, limit);
+  return {
+    hits,
+    totalIndexed: docs.length,
+    root: javaRag.getJavaBaseUrl(),
+    pathPrefix: null,
+    backend: 'java',
+  };
+}
+
+/**
+ * 本地关键词检索（路径命中加权 + 正文子串）。
+ * @param {string} query
+ * @param {{ limit?: number, snippetChars?: number, pathPrefix?: string, pathIncludeAny?: string[] }} opts
+ */
+async function searchKnowledgeLocal(query, opts = {}) {
   const limit = Math.min(50, Math.max(1, opts.limit ?? 15));
   const snippetChars = Math.min(4000, Math.max(200, opts.snippetChars ?? 600));
   const q = String(query || '').trim().toLowerCase();
@@ -130,12 +159,24 @@ async function searchKnowledge(query, opts = {}) {
   }
 
   if (!q) {
-    return { hits: [], totalIndexed: files.length, root: getConfig().root, pathPrefix: pathPrefix || null };
+    return {
+      hits: [],
+      totalIndexed: files.length,
+      root: getConfig().root,
+      pathPrefix: pathPrefix || null,
+      backend: 'local',
+    };
   }
 
   const terms = q.split(/\s+/).filter((t) => t.length >= 2);
   if (terms.length === 0) {
-    return { hits: [], totalIndexed: files.length, root: getConfig().root, pathPrefix: pathPrefix || null };
+    return {
+      hits: [],
+      totalIndexed: files.length,
+      root: getConfig().root,
+      pathPrefix: pathPrefix || null,
+      backend: 'local',
+    };
   }
 
   const scored = [];
@@ -172,16 +213,31 @@ async function searchKnowledge(query, opts = {}) {
     totalIndexed: files.length,
     root: getConfig().root,
     pathPrefix: pathPrefix || null,
+    backend: 'local',
   };
+}
+
+/**
+ * 统一入口：Java ES RAG 或本地文件（见文件头说明）。
+ * Java 模式下忽略 `pathPrefix` / `pathIncludeAny`（由 ES 相关性决定）。
+ */
+async function searchKnowledge(query, opts = {}) {
+  if (javaRag.useJavaRag()) {
+    return searchKnowledgeJava(query, opts);
+  }
+  return searchKnowledgeLocal(query, opts);
 }
 
 function getStatsSync() {
   const c = getConfig();
+  const useJava = javaRag.useJavaRag();
   return {
     root: c.root,
     extensions: c.extensions,
     maxFiles: c.maxFiles,
     maxFileKb: c.maxFileKb,
+    ragBackend: useJava ? 'java' : 'local',
+    javaBaseUrl: useJava ? javaRag.getJavaBaseUrl() : null,
   };
 }
 
@@ -189,6 +245,8 @@ module.exports = {
   getConfig,
   getIndexedFiles,
   searchKnowledge,
+  searchKnowledgeLocal,
   invalidateCache,
   getStatsSync,
+  useJavaRag: javaRag.useJavaRag,
 };
