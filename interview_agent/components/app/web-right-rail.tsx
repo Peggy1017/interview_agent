@@ -150,7 +150,7 @@ export function WebRightRail() {
     const padded = Array.from({ length: pad }, (_, i) => ({ ymd: `pad-${i}`, avg: null as number | null, pad: true }))
       .concat(days as any);
 
-    const cols: Array<Array<{ key: string; avg: number | null; pad?: boolean }>> = [];
+    const cols: { key: string; avg: number | null; pad?: boolean }[][] = [];
     for (let i = 0; i < padded.length; i += 7) {
       const col = padded.slice(i, i + 7).map((x: any) => ({ key: x.ymd, avg: x.avg, pad: x.pad }));
       while (col.length < 7) col.push({ key: `pad-tail-${i}-${col.length}`, avg: null, pad: true });
@@ -158,7 +158,7 @@ export function WebRightRail() {
     }
 
     // “转 90 度”：将周列×星期行的网格转置为 星期行×周列
-    const rows: Array<Array<{ key: string; avg: number | null; pad?: boolean }>> = [];
+    const rows: { key: string; avg: number | null; pad?: boolean }[][] = [];
     for (let r = 0; r < 7; r++) {
       rows.push(cols.map((c, ci) => ({ ...c[r], key: `${c[r].key}-r${r}-c${ci}` })));
     }

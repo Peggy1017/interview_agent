@@ -3,10 +3,12 @@
  */
 const mongoose = require('mongoose');
 const llm = require('./llm');
+const promptLoader = require('./prompts');
 
 const ROLE_NAMES = {
   java_backend: 'Java 后端工程师',
   web_frontend: 'Web 前端工程师',
+  python_algorithm: 'Python 算法工程师',
 };
 
 function getInterviewConversation() {
@@ -54,7 +56,7 @@ function formatShortDate(d) {
  */
 async function buildPointsAndContext(userId, roleId) {
   const InterviewConversation = getInterviewConversation();
-  const rid = roleId === 'web_frontend' ? 'web_frontend' : 'java_backend';
+  const rid = String(roleId || '').trim() || 'java_backend';
   const raw = await InterviewConversation.find({
     userId,
     roleId: rid,
@@ -284,7 +286,24 @@ function fallbackTrendFromPoints(points) {
 
 async function generateDimensionInsight(roleId, contextText, points) {
   const name = ROLE_NAMES[roleId] || roleId;
-  const system = `你是面试辅导专家。根据用户在该岗位下近若干场模拟面试的综合分、备注薄弱点与报告维度反馈，输出「能力成长」分析（**仅输出**合法 JSON：不使用 markdown 代码围栏，不在 JSON 前后加说明文字）。
+  // prompts: summary/growth-insight (+ per-role growth-insight if present)
+  let systemHead = '';
+  try {
+    systemHead = await promptLoader.getPromptText('summary/growth-insight');
+  } catch {
+    systemHead = '';
+  }
+  let systemRole = '';
+  try {
+    if (roleId === 'java_backend') systemRole = await promptLoader.getPromptText('java/growth-insight');
+    else if (roleId === 'web_frontend') systemRole = await promptLoader.getPromptText('web/growth-insight');
+    else if (roleId === 'python_algorithm') systemRole = await promptLoader.getPromptText('python/growth-insight');
+    else systemRole = await promptLoader.getPromptText(`roles/${roleId}/growth-insight`);
+  } catch {
+    systemRole = '';
+  }
+
+  const system = `${String(systemHead || '').trim()}\n\n---\n\n${String(systemRole || '').trim()}\n\n---\n\n你是面试辅导专家。根据用户在该岗位下近若干场模拟面试的综合分、备注薄弱点与报告维度反馈，输出「能力成长」分析（**仅输出**合法 JSON：不使用 markdown 代码围栏，不在 JSON 前后加说明文字）。
 
 【柱状图下走势句】须结合各场综合分（时间由早到晚）判断整体形态，**仅输出下面三句中的恰好一句**，整句一字不差、无句号、无换行：
 - ${SCORE_TREND_CANONICAL.up}
@@ -401,7 +420,7 @@ function latestCompositeScore(points) {
  */
 async function getGrowthInsight(opts) {
   const userId = String(opts.userId || '').trim();
-  const roleId = opts.roleId === 'web_frontend' ? 'web_frontend' : 'java_backend';
+  const roleId = String(opts.roleId || '').trim() || 'java_backend';
   const refresh =
     opts.refresh === true || opts.refresh === '1' || String(opts.refresh || '').toLowerCase() === 'true';
   const { points, averageScore, contextText } = await buildPointsAndContext(userId, roleId);

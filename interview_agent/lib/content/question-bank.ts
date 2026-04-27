@@ -140,6 +140,7 @@ export const QUESTION_BANK: InterviewQuestion[] = [
 ];
 
 export function getQuestionsForRole(roleId: RoleId) {
-  return QUESTION_BANK.filter((q) => q.roleId === roleId);
+  const list = QUESTION_BANK.filter((q) => q.roleId === roleId);
+  return list.length ? list : QUESTION_BANK.filter((q) => q.roleId === 'java_backend');
 }
 

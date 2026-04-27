@@ -1,5 +1,5 @@
 import { useFocusEffect } from '@react-navigation/native';
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Modal, Pressable, ScrollView, StyleSheet, View, useWindowDimensions } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
@@ -19,7 +19,7 @@ import {
   fetchLearnPracticeHistory,
   type LearnPracticeHistoryItem,
 } from '@/lib/api/learn-practice';
-import { getUsername } from '@/lib/auth/session';
+import { getInterviewRolePrefs, getUsername } from '@/lib/auth/session';
 import { getRole, ROLES, type RoleId } from '@/lib/content/roles';
 import { getLearnSnapshot, saveLearnSnapshot } from '@/lib/learn-cache';
 import { useRouter } from 'expo-router';
@@ -144,6 +144,33 @@ export default function LearnScreen() {
   const [histTotal, setHistTotal] = useState(0);
 
   const [weakModalOpen, setWeakModalOpen] = useState(false);
+  const [preferredTwo, setPreferredTwo] = useState<{ primary: string | null; secondary: string | null }>({ primary: null, secondary: null });
+
+  const practiceRoles = useMemo(() => {
+    const ids = [preferredTwo.primary, preferredTwo.secondary].filter(Boolean) as string[];
+    const unique = Array.from(new Set(ids));
+    return unique
+      .map((id) => {
+        try {
+          return getRole(id);
+        } catch {
+          return null;
+        }
+      })
+      .filter(Boolean) as (typeof ROLES);
+  }, [preferredTwo.primary, preferredTwo.secondary]);
+
+  /** 若个人中心修改了主/副岗位，确保当前选中岗位仍在列表内 */
+  useEffect(() => {
+    if (!selectedRole) return;
+    if (practiceRoles.length === 0) {
+      setSelectedRole(null);
+      return;
+    }
+    if (!practiceRoles.some((r) => r.id === selectedRole)) {
+      setSelectedRole(practiceRoles[0].id);
+    }
+  }, [practiceRoles, selectedRole]);
 
   const cardChrome = useMemo(
     () => [styles.cardSurface, styles.cardShadow, { borderColor: palette.cardBorder, backgroundColor: CARD_CREAM }],
@@ -276,6 +303,19 @@ export default function LearnScreen() {
     useCallback(() => {
       void loadHistory();
     }, [loadHistory]),
+  );
+
+  useFocusEffect(
+    useCallback(() => {
+      void (async () => {
+        try {
+          const rp = await getInterviewRolePrefs();
+          setPreferredTwo({ primary: rp.primaryRoleId ?? null, secondary: rp.secondaryRoleId ?? null });
+        } catch {
+          setPreferredTwo({ primary: null, secondary: null });
+        }
+      })();
+    }, []),
   );
 
   const histTotalPages = Math.max(1, Math.ceil(histTotal / HISTORY_PAGE_SIZE));
@@ -421,34 +461,41 @@ export default function LearnScreen() {
                   </ThemedText>
                 </CardHeader>
                 <CardBody style={{ gap: 12 }}>
-                  <View style={styles.roleRow}>
-                    {ROLES.map((r) => {
-                      const on = selectedRole === r.id;
-                      return (
-                        <Pressable
-                          key={r.id}
-                          onPress={() => setSelectedRole(r.id)}
-                          style={[
-                            styles.roleChip,
-                            {
-                              borderColor: on ? ACCENT : palette.cardBorder,
-                              backgroundColor: on ? 'rgba(110, 176, 248, 0.12)' : CREAM_BG,
-                            },
-                          ]}>
-                          <ThemedText
-                            type="defaultSemiBold"
-                            style={{ color: on ? ACCENT : palette.text, fontSize: 14 }}>
-                            {r.name}
-                          </ThemedText>
-                          <ThemedText
-                            style={{ color: palette.icon, fontSize: 12, marginTop: 4, lineHeight: 18 }}
-                            numberOfLines={2}>
-                            {r.subtitle}
-                          </ThemedText>
-                        </Pressable>
-                      );
-                    })}
-                  </View>
+                  {practiceRoles.length === 0 ? (
+                    <View style={{ gap: 10 }}>
+                      <ThemedText style={{ color: palette.icon, fontSize: 13, lineHeight: 18 }}>
+                        还未在「个人中心」选择主/副面试官岗位。
+                      </ThemedText>
+                      <View style={{ alignItems: 'flex-start' }}>
+                        <AppButton title="去个人中心选择" onPress={() => router.push('/profile')} />
+                      </View>
+                    </View>
+                  ) : (
+                    <View style={styles.roleRow}>
+                      {practiceRoles.map((r) => {
+                        const on = selectedRole === r.id;
+                        return (
+                          <Pressable
+                            key={r.id}
+                            onPress={() => setSelectedRole(r.id)}
+                            style={[
+                              styles.roleChip,
+                              {
+                                borderColor: on ? ACCENT : palette.cardBorder,
+                                backgroundColor: on ? 'rgba(110, 176, 248, 0.12)' : CREAM_BG,
+                              },
+                            ]}>
+                            <ThemedText type="defaultSemiBold" style={{ color: on ? ACCENT : palette.text, fontSize: 14 }}>
+                              {r.name}
+                            </ThemedText>
+                            <ThemedText style={{ color: palette.icon, fontSize: 12, marginTop: 4, lineHeight: 18 }} numberOfLines={2}>
+                              {r.subtitle}
+                            </ThemedText>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                  )}
                   <AppButton
                     title="去练习"
                     onPress={() => {

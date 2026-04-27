@@ -7,12 +7,19 @@ const mongoose = require('mongoose');
 const llm = require('./llm');
 const prompts = require('./prompts');
 const knowledge = require('./knowledge');
-const { buildRagRetrievalQuery } = require('./aiContext');
+const { buildRagRetrievalQuery, resolveInterviewKnowledgePathPrefix } = require('./aiContext');
 
 const ROLE_NAMES = {
   java_backend: 'Java 后端工程师',
   web_frontend: 'Web 前端工程师',
+  python_algorithm: 'Python 算法工程师',
 };
+
+function normalizeRoleId(roleId) {
+  const r = String(roleId || '').trim();
+  if (r === 'java_backend' || r === 'web_frontend' || r === 'python_algorithm') return r;
+  return r || 'java_backend';
+}
 
 /** 岗位练习单题：技术 5 维占 80%，非技术 3 维占 20%；单题分 = 0.8×技术均分 + 0.2×非技术均分 */
 const PRACTICE_TECH_DIMS = ['准确', '回答结构', '深度', '问题拆解', '联想'];
@@ -110,7 +117,7 @@ function scoreOf(doc) {
 
 function oneLineSummary(doc) {
   const parts = [];
-  const rid = doc.roleId === 'web_frontend' ? 'web_frontend' : 'java_backend';
+  const rid = normalizeRoleId(doc.roleId);
   parts.push(`岗位：${ROLE_NAMES[rid] || rid}`);
   const s = scoreOf(doc);
   if (s != null) parts.push(`综合分：${s}`);
@@ -129,7 +136,7 @@ function oneLineSummary(doc) {
 }
 
 async function buildRoleContext(userId, roleId) {
-  const rid = roleId === 'web_frontend' ? 'web_frontend' : 'java_backend';
+  const rid = normalizeRoleId(roleId);
   const InterviewConversation = getInterviewConversation();
   const list = await InterviewConversation.find({
     userId,
@@ -157,7 +164,12 @@ async function getPrompt(name) {
 
 /** 岗位专条 + 八维公式 + learn-practice-grade-shared.md（0 分与 JSON） */
 async function loadLearnPracticeGradeSystemPrompt(rid) {
-  const key = rid === 'web_frontend' ? 'learn-practice-grade-web' : 'learn-practice-grade-java';
+  const key =
+    rid === 'web_frontend'
+      ? 'learn-practice-grade-web'
+      : rid === 'python_algorithm'
+        ? 'learn-practice-grade-python'
+        : 'learn-practice-grade-java';
   const head = (await getPrompt(key)).trim();
   const formula = (await getPrompt('learn-practice-formula-shared')).trim();
   const tail = (await getPrompt('learn-practice-grade-shared')).trim();
@@ -173,7 +185,12 @@ async function loadLearnPracticeSummarySystemPrompt() {
 
 /** 岗位专条 + learn-practice-questions-shared.md */
 async function loadLearnPracticeQuestionsSystemPrompt(rid) {
-  const key = rid === 'web_frontend' ? 'learn-practice-questions-web' : 'learn-practice-questions-java';
+  const key =
+    rid === 'web_frontend'
+      ? 'learn-practice-questions-web'
+      : rid === 'python_algorithm'
+        ? 'learn-practice-questions-python'
+        : 'learn-practice-questions-java';
   const head = (await getPrompt(key)).trim();
   const shared = (await getPrompt('learn-practice-questions-shared')).trim();
   return `${head}\n\n---\n\n${shared}`;
@@ -183,6 +200,7 @@ async function loadLearnPracticeQuestionsSystemPrompt(rid) {
 const KB_PATH_INCLUDE = {
   java_backend: ['JavaGuide-main', 'spring-framework-main'],
   web_frontend: ['front-end-interview-handbook-main'],
+  python_algorithm: [],
 };
 
 /**
@@ -194,14 +212,16 @@ async function mergeRagHits(rid, queries, maxTotal) {
   let include = KB_PATH_INCLUDE[rid];
   const seen = new Set();
   const out = [];
+  /** 路径前缀隔离：本地检索时生效；Java RAG 模式下忽略但不影响 */
+  const pathPrefix = await resolveInterviewKnowledgePathPrefix(rid);
   for (const rawQ of queries) {
     const q = String(rawQ || '').trim();
     if (!q) continue;
-    const opts = { limit: 14, snippetChars: 750, roleId: rid };
+    const opts = { limit: 14, snippetChars: 750, roleId: rid, pathPrefix };
     if (include && include.length) Object.assign(opts, { pathIncludeAny: include });
     let { hits } = await knowledge.searchKnowledge(q, opts);
     if (hits.length === 0 && include && include.length) {
-      const wide = await knowledge.searchKnowledge(q, { limit: 14, snippetChars: 750, roleId: rid });
+      const wide = await knowledge.searchKnowledge(q, { limit: 14, snippetChars: 750, roleId: rid, pathPrefix });
       hits = wide.hits;
       if (hits.length > 0) include = null;
     }
@@ -219,18 +239,24 @@ async function mergeRagHits(rid, queries, maxTotal) {
  * 岗位练习 · 出题用：多轮检索合并片段
  */
 async function buildLearnPracticeRagBlockForQuestions(rid) {
-  const isWeb = rid === 'web_frontend';
-  const queries = isWeb
-    ? [
-        buildRagRetrievalQuery('JavaScript TypeScript 浏览器 事件 异步 Promise 面试', 'question'),
-        buildRagRetrievalQuery('CSS HTML 布局 性能 可访问性 工程化 面试', 'question'),
-        buildRagRetrievalQuery('React 网络 安全 面试 高频', 'question'),
-      ]
-    : [
-        buildRagRetrievalQuery('Java 并发 JVM 集合 面试 高频', 'question'),
-        buildRagRetrievalQuery('Spring Boot MySQL Redis 缓存 消息队列 后端', 'question'),
-        buildRagRetrievalQuery('分布式 事务 系统设计 面试', 'question'),
-      ];
+  const queries =
+    rid === 'web_frontend'
+      ? [
+          buildRagRetrievalQuery('JavaScript TypeScript 浏览器 事件 异步 Promise 面试', 'question'),
+          buildRagRetrievalQuery('CSS HTML 布局 性能 可访问性 工程化 面试', 'question'),
+          buildRagRetrievalQuery('React 网络 安全 面试 高频', 'question'),
+        ]
+      : rid === 'python_algorithm'
+        ? [
+            buildRagRetrievalQuery('数据结构 算法 复杂度 排序 搜索 图 动态规划 贪心 面试', 'question'),
+            buildRagRetrievalQuery('二分 双指针 前缀和 滑动窗口 哈希 栈 队列 面试 高频', 'question'),
+            buildRagRetrievalQuery('回溯 DFS BFS 并查集 堆 字符串 题型 模板 面试', 'question'),
+          ]
+        : [
+            buildRagRetrievalQuery('Java 并发 JVM 集合 面试 高频', 'question'),
+            buildRagRetrievalQuery('Spring Boot MySQL Redis 缓存 消息队列 后端', 'question'),
+            buildRagRetrievalQuery('分布式 事务 系统设计 面试', 'question'),
+          ];
   const hits = await mergeRagHits(rid, queries, 22);
   if (hits.length === 0) {
     return (
@@ -255,11 +281,12 @@ async function buildLearnPracticeRagBlockForGrade(rid, questionText) {
 
 function buildLearnPracticeUserPayload(rid, ragBlock, context) {
   const roleLabel = ROLE_NAMES[rid];
-  const isWeb = rid === 'web_frontend';
   const roleBoundary =
-    isWeb === true
-      ? '题目主干须为前端考点；Spring/JVM/MySQL/Redis/Kafka 等 **后端独占** 点仅可在明确「全栈/前后端协作」且考点仍以前端为主时出现，不宜单独作为唯一深挖主干。'
-      : '题目主干须为后端考点；React/Vue/浏览器渲染/CSS BFC 等 **前端独占** 点仅可在明确「全栈协作」且考点仍在后端时出现，不宜单独作为唯一深挖主干。';
+    rid === 'web_frontend'
+      ? '题目主干须为前端考点；Spring/JVM/MySQL/Redis/Kafka 等 **后端独占** 点、以及纯算法刷题**不应**作为唯一深挖主干。'
+      : rid === 'python_algorithm'
+        ? '题目主干须为算法考点；JVM/Spring/分布式后端、React/Vue/CSS 等 **工程栈独占** 点不应作为唯一深挖主干。'
+        : '题目主干须为后端考点；React/Vue/浏览器渲染/CSS BFC 等 **前端独占** 点、以及纯算法刷题**不应**作为唯一深挖主干。';
   return [
     `【当前岗位】${roleLabel}（roleId=${rid}）`,
     `【硬性边界】10 道题必须全部属于本岗位；${roleBoundary}`,
@@ -275,7 +302,7 @@ function buildLearnPracticeUserPayload(rid, ragBlock, context) {
  * @returns {Promise<{ questions: { text: string }[] }>}
  */
 async function generateQuestions({ userId, roleId }) {
-  const rid = roleId === 'web_frontend' ? 'web_frontend' : 'java_backend';
+  const rid = normalizeRoleId(roleId);
   const system = await loadLearnPracticeQuestionsSystemPrompt(rid);
   const context = await buildRoleContext(userId, rid);
   const ragBlock = await buildLearnPracticeRagBlockForQuestions(rid);
@@ -345,7 +372,7 @@ async function gradeAnswer({ userId, roleId, questionIndex, question, answer }) 
     return { score: 0, feedback: SKIP_PRACTICE_FEEDBACK };
   }
 
-  const rid = roleId === 'web_frontend' ? 'web_frontend' : 'java_backend';
+  const rid = normalizeRoleId(roleId);
   const system = await loadLearnPracticeGradeSystemPrompt(rid);
   const reportModel = String(process.env.INTERVIEW_REPORT_MODEL || '').trim() || undefined;
   const ragGrade = await buildLearnPracticeRagBlockForGrade(rid, question);
@@ -447,7 +474,8 @@ async function generatePracticeOverallFeedback(opts) {
     })
     .join('\n\n---\n\n');
 
-  const userMsg = `岗位：${ROLE_NAMES[opts.roleId === 'web_frontend' ? 'web_frontend' : 'java_backend'] || opts.roleId}\n\n${body}`;
+  const rid = normalizeRoleId(opts.roleId);
+  const userMsg = `岗位：${ROLE_NAMES[rid] || rid}\n\n${body}`;
 
   const retryTail =
     '\n\n务必只输出合法 JSON：字符串字段 summaryLine、technicalAnalysis、nonTechnicalAnalysis 均必填；不要输出 overallScore。';
@@ -512,7 +540,7 @@ async function refreshSessionFeedback({ userId, sessionId }) {
   if (rounds.length !== 10) {
     throw new Error('练习记录须为 10 题完整场次');
   }
-  const rid = doc.roleId === 'web_frontend' ? 'web_frontend' : 'java_backend';
+  const rid = normalizeRoleId(doc.roleId);
   const fb = await generatePracticeOverallFeedback({ roleId: rid, rounds });
   const overallScore = practiceOverallScoreFromRounds(rounds);
   if (overallScore == null) {

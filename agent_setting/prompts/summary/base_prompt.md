@@ -30,3 +30,4 @@
 
 - 语气与结构见 **`interview-coach-shared.md`**、**`interview-coach-web.md` / `interview-coach-java.md`**；服务端还会在 `aiContext.js` 中追加【阶段】、行末 JSON、收尾打分等，专条里**无需**再重复整段相同约束。
 - 行末 JSON：**ended** / **post_interview** 与整场收尾打分对齐即可；**非整场收尾**时模型侧以 **ongoing** 与当前【阶段】为主（与共享条款及 `interview-meta` 纠错一致）。
+

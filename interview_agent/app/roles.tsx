@@ -12,8 +12,9 @@ import { Card, CardBody, CardHeader } from '@/components/ui/card';
 import { Colors, UI } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { getInterviewResumeParams } from '@/lib/api/interviews';
-import { getTargetRoleId, getUsername } from '@/lib/auth/session';
-import { ROLES, type RoleId } from '@/lib/content/roles';
+import { getApiBaseUrl } from '@/constants/api';
+import { getInterviewRolePrefs, getTargetRoleId, getUsername } from '@/lib/auth/session';
+import { getRole, ROLES, type RoleId } from '@/lib/content/roles';
 import { useFocusEffect, useRouter } from 'expo-router';
 
 const CREAM_BG = '#FFF8F0';
@@ -82,10 +83,41 @@ export default function RolesScreen() {
   const router = useRouter();
   const colorScheme = useColorScheme();
   const palette = Colors[colorScheme ?? 'light'];
+  const apiBase = getApiBaseUrl();
 
   const [selected, setSelected] = useState<RoleId>('java_backend');
-  const selectedRole = useMemo(() => ROLES.find((r) => r.id === selected)!, [selected]);
+  const [roleCatalog, setRoleCatalog] = useState<{ roleId: string; displayName: string; group: string }[]>([]);
+  const selectedRole = useMemo(() => getRole(selected), [selected]);
   const interviewNavLock = useRef(false);
+  const [preferredTwo, setPreferredTwo] = useState<{ primary: string | null; secondary: string | null }>({
+    primary: null,
+    secondary: null,
+  });
+
+  const loadRoleCatalog = useCallback(async () => {
+    if (!apiBase) {
+      setRoleCatalog([]);
+      return;
+    }
+    try {
+      const res = await fetch(`${apiBase.replace(/\/$/, '')}/api/roles/catalog`);
+      if (!res.ok) {
+        setRoleCatalog([]);
+        return;
+      }
+      const json = (await res.json()) as { roles?: unknown };
+      const list = Array.isArray(json.roles)
+        ? (json.roles as any[]).map((r) => ({
+            roleId: String(r?.roleId ?? ''),
+            displayName: String(r?.displayName ?? ''),
+            group: String(r?.group ?? 'custom'),
+          }))
+        : [];
+      setRoleCatalog(list.filter((x) => x.roleId && x.displayName));
+    } catch {
+      setRoleCatalog([]);
+    }
+  }, [apiBase]);
 
   const openInterviewWithResume = useCallback(async () => {
     if (interviewNavLock.current) return;
@@ -109,17 +141,27 @@ export default function RolesScreen() {
   const syncDefaultFromProfile = useCallback(async () => {
     try {
       const tid = await getTargetRoleId();
-      const rid = (tid === 'web_frontend' || tid === 'java_backend' ? tid : 'java_backend') as RoleId;
-      setSelected(rid);
+      setSelected(((tid as string) || 'java_backend') as RoleId);
     } catch {
       setSelected('java_backend');
+    }
+  }, []);
+
+  const loadPreferredTwo = useCallback(async () => {
+    try {
+      const p = await getInterviewRolePrefs();
+      setPreferredTwo({ primary: p.primaryRoleId ?? null, secondary: p.secondaryRoleId ?? null });
+    } catch {
+      setPreferredTwo({ primary: null, secondary: null });
     }
   }, []);
 
   useFocusEffect(
     useCallback(() => {
       syncDefaultFromProfile();
-    }, [syncDefaultFromProfile]),
+      void loadRoleCatalog();
+      void loadPreferredTwo();
+    }, [syncDefaultFromProfile, loadRoleCatalog, loadPreferredTwo]),
   );
 
   const cardChrome = [styles.cardSurface, styles.cardShadow, { borderColor: palette.cardBorder, backgroundColor: CARD_CREAM }];
@@ -139,12 +181,21 @@ export default function RolesScreen() {
               </CardHeader>
               <CardBody>
                 <View style={styles.cards}>
-                  {ROLES.map((r) => {
-                    const active = r.id === selected;
+                  {(() => {
+                    const base = roleCatalog.length
+                      ? roleCatalog
+                      : ROLES.map((r) => ({ roleId: r.id, displayName: r.name, group: 'builtin' }));
+                    const firstIds = [preferredTwo.primary, preferredTwo.secondary].filter(Boolean) as string[];
+                    const first = firstIds.map((id) => base.find((x) => x.roleId === id)).filter(Boolean) as typeof base;
+                    const rest = base.filter((x) => !firstIds.includes(x.roleId));
+                    return [...first, ...rest];
+                  })().map((r) => {
+                    const active = r.roleId === selected;
+                    const meta = getRole(r.roleId);
                     return (
                       <Pressable
-                        key={r.id}
-                        onPress={() => setSelected(r.id)}
+                        key={r.roleId}
+                        onPress={() => setSelected(r.roleId)}
                         style={({ pressed }) => [
                           styles.roleCard,
                           {
@@ -153,11 +204,11 @@ export default function RolesScreen() {
                             opacity: pressed ? 0.9 : 1,
                           },
                         ]}>
-                        <ThemedText type="defaultSemiBold">{r.name}</ThemedText>
-                        <ThemedText style={{ color: palette.icon, marginTop: 4, lineHeight: 20 }}>{r.subtitle}</ThemedText>
+                        <ThemedText type="defaultSemiBold">{r.displayName || meta.name}</ThemedText>
+                        <ThemedText style={{ color: palette.icon, marginTop: 4, lineHeight: 20 }}>{meta.subtitle}</ThemedText>
                         <ThemedText style={{ color: palette.icon, marginTop: 8 }}>
-                          技术栈：{r.coreStacks.slice(0, 6).join('、')}
-                          {r.coreStacks.length > 6 ? '…' : ''}
+                          技术栈：{meta.coreStacks.slice(0, 6).join('、')}
+                          {meta.coreStacks.length > 6 ? '…' : ''}
                         </ThemedText>
                       </Pressable>
                     );

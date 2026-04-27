@@ -211,7 +211,11 @@ export default function GrowthScreen() {
             contentContainerStyle={[styles.body]}
             refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onPullSync} tintColor={ACCENT} />}>
             <PageFrame gap={20}>
-          <View style={styles.roleTabs}>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.roleTabs}
+            keyboardShouldPersistTaps="handled">
             {ROLES.map((r) => {
               const active = r.id === roleId;
               return (
@@ -226,11 +230,13 @@ export default function GrowthScreen() {
                       opacity: pressed ? 0.9 : 1,
                     },
                   ]}>
-                  <ThemedText style={{ fontWeight: '800', color: active ? ACCENT : palette.text }}>{r.name}</ThemedText>
+                  <ThemedText style={{ fontWeight: '800', color: active ? ACCENT : palette.text }} numberOfLines={1}>
+                    {r.name}
+                  </ThemedText>
                 </Pressable>
               );
             })}
-          </View>
+          </ScrollView>
 
           {loading ? (
             <View style={styles.loadingBox}>
@@ -408,14 +414,15 @@ const styles = StyleSheet.create({
     shadowRadius: 22,
     elevation: 14,
   },
-  roleTabs: { flexDirection: 'row', gap: 10, marginBottom: 4 },
+  roleTabs: { flexDirection: 'row', gap: 10, marginBottom: 4, paddingRight: 6 },
   roleTab: {
-    flex: 1,
     paddingVertical: 12,
-    paddingHorizontal: 10,
+    paddingHorizontal: 14,
     borderRadius: UI.radiusLg,
     borderWidth: 1,
     alignItems: 'center',
+    flexShrink: 0,
+    minWidth: 132,
   },
   loadingBox: { paddingVertical: 40, alignItems: 'center' },
   /** 与卡片上沿留出间距（CardBody 无 paddingTop） */

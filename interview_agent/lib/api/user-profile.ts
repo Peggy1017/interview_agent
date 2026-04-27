@@ -1,5 +1,5 @@
 import { getApiBaseUrl } from '@/constants/api';
-import { cacheProfileFromServer, type InterviewPrefs } from '@/lib/auth/session';
+import { cacheProfileFromServer, type InterviewAgentPrefs, type InterviewPrefs, type InterviewRolePrefs } from '@/lib/auth/session';
 import type { RoleId } from '@/lib/content/roles';
 
 export type ServerUserProfile = {
@@ -8,6 +8,8 @@ export type ServerUserProfile = {
   avatar: string | null;
   targetRoleId: RoleId;
   interviewPrefs: InterviewPrefs;
+  interviewAgentPrefs?: InterviewAgentPrefs | null;
+  interviewRolePrefs?: InterviewRolePrefs | null;
   motto: string | null;
   currentTheme: string;
 };
@@ -35,6 +37,8 @@ export function serverProfileToCacheFields(p: ServerUserProfile) {
     email: p.email,
     targetRoleId: p.targetRoleId,
     interviewPrefs: p.interviewPrefs,
+    ...(p.interviewAgentPrefs !== undefined ? { interviewAgentPrefs: p.interviewAgentPrefs } : {}),
+    ...(p.interviewRolePrefs !== undefined ? { interviewRolePrefs: p.interviewRolePrefs } : {}),
     avatar: p.avatar,
     motto: p.motto,
     currentTheme: p.currentTheme,
@@ -61,6 +65,8 @@ export async function prefetchUserProfile(username: string): Promise<void> {
 export type PatchProfileBody = {
   targetRoleId?: RoleId;
   interviewPrefs?: Partial<InterviewPrefs>;
+  interviewAgentPrefs?: Partial<InterviewAgentPrefs> | null;
+  interviewRolePrefs?: Partial<InterviewRolePrefs> | null;
   email?: string;
   motto?: string | null;
   /** 须为后端主题目录中的 id */

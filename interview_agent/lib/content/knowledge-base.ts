@@ -63,6 +63,7 @@ export const KNOWLEDGE_BASE: KnowledgeChunk[] = [
 ];
 
 export function getKbChunks(roleId: RoleId) {
-  return KNOWLEDGE_BASE.filter((c) => c.roleId === roleId);
+  const list = KNOWLEDGE_BASE.filter((c) => c.roleId === roleId);
+  return list.length ? list : KNOWLEDGE_BASE.filter((c) => c.roleId === 'java_backend');
 }
 

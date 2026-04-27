@@ -37,17 +37,20 @@ import {
   getAvatarUrl,
   getEmail,
   getInterviewPrefs,
+  getInterviewRolePrefs,
   getMotto,
   getTargetRoleId,
   getUsername,
   logoutLocal,
   saveEmail,
   saveInterviewPrefs,
+  saveInterviewRolePrefs,
   saveMottoLocal,
   saveTargetRoleId,
   type InterviewPrefs,
+  type InterviewRolePrefs,
 } from '@/lib/auth/session';
-import { sortRolesByPreference, type RoleId } from '@/lib/content/roles';
+import { getRole, sortRolesByPreference, type RoleId } from '@/lib/content/roles';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 
 const ROUND_OPTIONS = [5, 8, 10, 12, 15] as const;
@@ -74,6 +77,10 @@ export default function ProfileScreen() {
   const [email, setEmail] = useState<string>('');
   const [targetRoleId, setTargetRoleId] = useState<RoleId>('java_backend');
   const [prefs, setPrefs] = useState<InterviewPrefs | null>(null);
+  const [rolePrefs, setRolePrefs] = useState<InterviewRolePrefs>({ primaryRoleId: null, secondaryRoleId: null });
+  const [roleCatalog, setRoleCatalog] = useState<{ roleId: string; displayName: string; group: string; aiId: string; knowledgeRootKey: string }[]>(
+    [],
+  );
   const [avatarUri, setAvatarUri] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -97,15 +104,44 @@ export default function ProfileScreen() {
     const e = (await getEmail())?.trim() ?? '';
     const tr = (await getTargetRoleId()) as RoleId | null;
     const p = await getInterviewPrefs();
+    const rp = await getInterviewRolePrefs();
     const av = await getAvatarUrl();
     const mo = await getMotto();
     setUsername(u || '未登录');
     setEmail(e || '未填写');
-    setTargetRoleId(tr === 'web_frontend' ? 'web_frontend' : 'java_backend');
+    setTargetRoleId((tr as string) || 'java_backend');
     setPrefs(p);
+    setRolePrefs(rp);
     setAvatarUri(av);
     setMotto(mo?.trim() ?? '');
   }, []);
+
+  const loadRoleCatalog = useCallback(async () => {
+    if (!apiBase) {
+      setRoleCatalog([]);
+      return;
+    }
+    try {
+      const res = await fetch(`${apiBase.replace(/\/$/, '')}/api/roles/catalog`);
+      if (!res.ok) {
+        setRoleCatalog([]);
+        return;
+      }
+      const json = (await res.json()) as { roles?: unknown };
+      const list = Array.isArray(json.roles)
+        ? (json.roles as any[]).map((r) => ({
+            roleId: String(r?.roleId ?? ''),
+            displayName: String(r?.displayName ?? ''),
+            group: String(r?.group ?? 'custom'),
+            aiId: String(r?.aiId ?? 'interview-coach'),
+            knowledgeRootKey: String(r?.knowledgeRootKey ?? ''),
+          }))
+        : [];
+      setRoleCatalog(list.filter((x) => x.roleId && x.displayName));
+    } catch {
+      setRoleCatalog([]);
+    }
+  }, [apiBase]);
 
   const load = useCallback(async () => {
     setProfileHint(null);
@@ -114,7 +150,9 @@ export default function ProfileScreen() {
       setUsername('未登录');
       setEmail('未填写');
       setPrefs(await getInterviewPrefs());
+      setRolePrefs(await getInterviewRolePrefs());
       setMotto('');
+      await loadRoleCatalog();
       setLoading(false);
       return;
     }
@@ -125,6 +163,7 @@ export default function ProfileScreen() {
 
     if (!apiBase) {
       setProfileHint('未配置 EXPO_PUBLIC_API_BASE_URL，资料仅保存在本机。');
+      await loadRoleCatalog();
       return;
     }
 
@@ -135,8 +174,14 @@ export default function ProfileScreen() {
       setEmail(p.email);
       setTargetRoleId(p.targetRoleId);
       setPrefs(p.interviewPrefs);
+      setRolePrefs(
+        p.interviewRolePrefs
+          ? { primaryRoleId: p.interviewRolePrefs.primaryRoleId ?? null, secondaryRoleId: p.interviewRolePrefs.secondaryRoleId ?? null }
+          : { primaryRoleId: null, secondaryRoleId: null },
+      );
       setAvatarUri(p.avatar);
       setMotto(p.motto?.trim() ?? '');
+      await loadRoleCatalog();
     } catch (e: any) {
       const msg = String(e?.message ?? '');
       const is404 = msg.includes('404') || /not\s*found/i.test(msg);
@@ -148,8 +193,9 @@ export default function ProfileScreen() {
             : '无法从服务器加载资料，已显示本地缓存。',
       );
       await loadLocalFallback(u);
+      await loadRoleCatalog();
     }
-  }, [apiBase, loadLocalFallback]);
+  }, [apiBase, loadLocalFallback, loadRoleCatalog]);
 
   useFocusEffect(
     useCallback(() => {
@@ -191,22 +237,73 @@ export default function ProfileScreen() {
     }
   };
 
-  const persistTargetRole = async (rid: RoleId) => {
-    setTargetRoleId(rid);
+  const persistTwoRoles = async (next: InterviewRolePrefs) => {
+    // Rule confirmed: primaryRoleId overwrites targetRoleId; secondary stays in interviewRolePrefs only.
+    const primary = next.primaryRoleId?.trim() || null;
+    const secondary = next.secondaryRoleId?.trim() || null;
+    const normalized: InterviewRolePrefs = { primaryRoleId: primary, secondaryRoleId: secondary && secondary !== primary ? secondary : null };
+
+    setRolePrefs(normalized);
+    if (primary) setTargetRoleId(primary as RoleId);
+
     const user = (await getUsername())?.trim();
     if (apiBase && user) {
       try {
-        const updated = await patchUserProfile(user, { targetRoleId: rid });
+        const updated = await patchUserProfile(user, {
+          interviewRolePrefs: normalized,
+          ...(primary ? { targetRoleId: primary as RoleId } : {}),
+        });
         await cacheProfileFromServer(serverProfileToCacheFields(updated));
-        setAvatarUri(updated.avatar);
-        setMotto(updated.motto?.trim() ?? '');
+        setTargetRoleId(updated.targetRoleId);
+        setRolePrefs(
+          updated.interviewRolePrefs
+            ? {
+                primaryRoleId: updated.interviewRolePrefs.primaryRoleId ?? null,
+                secondaryRoleId: updated.interviewRolePrefs.secondaryRoleId ?? null,
+              }
+            : { primaryRoleId: null, secondaryRoleId: null },
+        );
+        await saveInterviewRolePrefs(normalized);
       } catch (e: any) {
         Alert.alert('同步失败', e?.message ?? '请检查网络与后端');
-        await saveTargetRoleId(rid);
+        await saveInterviewRolePrefs(normalized);
+        if (primary) await saveTargetRoleId(primary);
       }
-    } else {
-      await saveTargetRoleId(rid);
+      return;
     }
+
+    await saveInterviewRolePrefs(normalized);
+    if (primary) await saveTargetRoleId(primary);
+  };
+
+  const toggleRoleBubble = async (rid: string) => {
+    const id = String(rid || '').trim();
+    if (!id) return;
+    const a = rolePrefs.primaryRoleId;
+    const b = rolePrefs.secondaryRoleId;
+
+    // already selected: remove
+    if (a === id) {
+      await persistTwoRoles({ primaryRoleId: b ?? null, secondaryRoleId: null });
+      return;
+    }
+    if (b === id) {
+      await persistTwoRoles({ primaryRoleId: a ?? null, secondaryRoleId: null });
+      return;
+    }
+
+    // add
+    if (!a) {
+      await persistTwoRoles({ primaryRoleId: id, secondaryRoleId: b ?? null });
+      return;
+    }
+    if (!b) {
+      await persistTwoRoles({ primaryRoleId: a, secondaryRoleId: id });
+      return;
+    }
+
+    // already 2 selected: replace secondary
+    await persistTwoRoles({ primaryRoleId: a, secondaryRoleId: id });
   };
 
   const persistMotto = async (next: string): Promise<boolean> => {
@@ -546,24 +643,6 @@ export default function ProfileScreen() {
                     <MaterialIcons name="chevron-right" size={22} color={palette.icon} />
                   </Pressable>
                 </View>
-                <View style={styles.rolePick}>
-                  {sortRolesByPreference(targetRoleId).map((r) => (
-                    <Pressable
-                      key={r.id}
-                      onPress={() => persistTargetRole(r.id)}
-                      style={[
-                        styles.roleChip,
-                        {
-                          borderColor: targetRoleId === r.id ? palette.tint : palette.cardBorder,
-                          backgroundColor: targetRoleId === r.id ? 'rgba(22,119,255,0.12)' : CREAM_BG,
-                        },
-                      ]}>
-                      <ThemedText style={{ fontWeight: '800', color: targetRoleId === r.id ? palette.tint : palette.text, fontSize: 13 }}>
-                        {r.name}
-                      </ThemedText>
-                    </Pressable>
-                  ))}
-                </View>
               </CardBody>
             </Card>
 
@@ -572,6 +651,40 @@ export default function ProfileScreen() {
                 <ThemedText type="defaultSemiBold">定制化面试偏好</ThemedText>
               </CardHeader>
               <CardBody style={{ gap: 16, paddingBottom: 14 }}>
+                <View style={{ gap: 8 }}>
+                  <ThemedText style={{ color: palette.icon, fontSize: 13 }}>面试官岗位（主 / 副）</ThemedText>
+                  <View style={styles.rolePick}>
+                    {(() => {
+                      const builtIn = sortRolesByPreference(targetRoleId).map((r) => ({ id: r.id, label: getRole(r.id).name }));
+                      const custom = roleCatalog.map((r) => ({ id: r.roleId, label: r.displayName }));
+                      const merged = [...builtIn, ...custom].filter((x) => x.id && x.label);
+                      const uniq = merged.filter((x, i, arr) => arr.findIndex((y) => y.id === x.id) === i);
+                      return uniq;
+                    })().map((r) => {
+                      const selected = rolePrefs.primaryRoleId === r.id || rolePrefs.secondaryRoleId === r.id;
+                      const isPrimary = rolePrefs.primaryRoleId === r.id;
+                      const bubbleBg = selected ? 'rgba(22,119,255,0.16)' : 'rgba(22,119,255,0.08)';
+                      return (
+                        <Pressable
+                          key={r.id}
+                          onPress={() => void toggleRoleBubble(r.id)}
+                          style={[
+                            styles.roleBubble,
+                            {
+                              borderColor: selected ? palette.tint : palette.cardBorder,
+                              backgroundColor: bubbleBg,
+                            },
+                          ]}>
+                          <ThemedText style={{ fontWeight: '900', color: selected ? palette.tint : palette.text, fontSize: 13 }}>
+                            {r.label}
+                            {isPrimary ? '（主）' : rolePrefs.secondaryRoleId === r.id ? '（副）' : ''}
+                          </ThemedText>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                </View>
+
                 <View style={{ gap: 8 }}>
                   <ThemedText style={{ color: palette.icon, fontSize: 13 }}>面试轮次（技术问答上限，5–15）</ThemedText>
                   <View style={styles.roundRow}>
@@ -768,6 +881,7 @@ export default function ProfileScreen() {
             </Pressable>
           </Pressable>
         </Modal>
+
       </SafeAreaView>
     </ThemedView>
   );
@@ -892,10 +1006,10 @@ const styles = StyleSheet.create({
     textAlignVertical: 'top',
   },
   rolePick: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, alignSelf: 'stretch', justifyContent: 'center' },
-  roleChip: {
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    borderRadius: UI.radiusLg,
+  roleBubble: {
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    borderRadius: 999,
     borderWidth: 1,
   },
   settingRow: {
@@ -948,5 +1062,15 @@ const styles = StyleSheet.create({
     paddingVertical: 12,
     borderRadius: UI.radius,
     borderWidth: 1,
+  },
+  agentPickRow: {
+    borderWidth: 1,
+    borderRadius: UI.radius,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 8,
   },
 });

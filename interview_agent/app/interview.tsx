@@ -29,10 +29,10 @@ import { IconSymbol } from '@/components/ui/icon-symbol';
 import { Colors, UI } from '@/constants/theme';
 import { useAudioRecorder } from '@/hooks/use-audio-recorder';
 import { useColorScheme } from '@/hooks/use-color-scheme';
-import { getApiBaseUrl, getDefaultAiId } from '@/constants/api';
+import { getApiBaseUrl } from '@/constants/api';
 import { extractInterviewDocument } from '@/lib/api/interview-document';
 import { streamInterviewAssistantReply, streamInterviewVoiceReply } from '@/lib/agent/interview-agent';
-import { getAvatarUrl, getInterviewPrefs, getUsername } from '@/lib/auth/session';
+import { getAvatarUrl, getInterviewPrefs, getInterviewRolePrefs, getUsername } from '@/lib/auth/session';
 import type { ChatMessage } from '@/lib/chat/types';
 import { transcribeAudio } from '@/lib/audio/openai-transcribe';
 import { getRole, type RoleId } from '@/lib/content/roles';
@@ -241,6 +241,10 @@ export default function InterviewScreen() {
   const [isPlusOpen, setIsPlusOpen] = useState(false);
   /** 右上角「新对话」展开：Java后端 / web前端 */
   const [newTabMenuOpen, setNewTabMenuOpen] = useState(false);
+  const [preferredTwo, setPreferredTwo] = useState<{ primary: string | null; secondary: string | null }>({
+    primary: null,
+    secondary: null,
+  });
   const [isSending, setIsSending] = useState(false);
   const [hint, setHint] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>(() => []);
@@ -409,11 +413,23 @@ export default function InterviewScreen() {
     useCallback(() => {
       void getAvatarUrl().then((u) => setUserAvatarUri(u?.trim() && u.trim().length > 0 ? u.trim() : null));
       void getInterviewPrefs().then((p) => setComposerInterviewLang(p.interviewLanguage === 'en' ? 'en' : 'zh'));
+      void getInterviewRolePrefs()
+        .then((rp) => setPreferredTwo({ primary: rp.primaryRoleId ?? null, secondary: rp.secondaryRoleId ?? null }))
+        .catch(() => setPreferredTwo({ primary: null, secondary: null }));
       return () => {
         void stopVoicePlayback();
       };
     }, [stopVoicePlayback]),
   );
+
+  const newChatRoleChoices = useMemo(() => {
+    const ids = [preferredTwo.primary, preferredTwo.secondary].filter(Boolean) as string[];
+    const unique = Array.from(new Set(ids));
+    return unique.map((id) => ({
+      roleId: id as RoleId,
+      label: `${getRole(id).name}${id === preferredTwo.primary ? '（主）' : id === preferredTwo.secondary ? '（副）' : ''}`,
+    }));
+  }, [preferredTwo.primary, preferredTwo.secondary]);
 
   useEffect(() => {
     if (isSending) scrollToEnd();
@@ -639,7 +655,7 @@ export default function InterviewScreen() {
     void seedNewChatLocal(roleId).then((snap) => {
       tabSnapshotsRef.current[key] = snap;
     });
-  }, [conversationIdParam, historyCompleteParam, resetToSingleFreshTab, roleId, seedNewChatLocal]);
+  }, [conversationIdParam, historyCompleteParam, resetToSingleFreshTab, role.name, roleId, seedNewChatLocal]);
 
   useEffect(() => {
     if (initializing) return;
@@ -677,6 +693,9 @@ export default function InterviewScreen() {
 
       // 后端 SSE：/api/ai/chat/stream 流式正文 + 可选 thinking；失败回退非流式或本地引擎文案。
       try {
+        // RoleId-driven prompts: keep aiId at the neutral entry point.
+        // This avoids stale cached aiId like "interview-coach-java" forcing the wrong role prompt.
+        const aiIdToUse = 'interview-coach';
         const result = await streamInterviewAssistantReply(
           {
             roleId,
@@ -684,7 +703,7 @@ export default function InterviewScreen() {
             deterministicFallback: assistantText,
             userId,
             conversationId: conversationIdRef.current,
-            aiId: getDefaultAiId(),
+            aiId: aiIdToUse,
             interviewCompleted: nextState.stage === 'closing_done',
             interviewPhase: getInterviewPhaseForApi(nextState),
             feedbackMode,
@@ -762,6 +781,7 @@ export default function InterviewScreen() {
       kickStreamFadeIfNeeded,
       readOnlyHistoryView,
       resetStreamBubbleFade,
+      streamBubbleOpacity,
       roleId,
       scheduleScrollToEnd,
       scrollToEnd,
@@ -954,6 +974,7 @@ export default function InterviewScreen() {
       setHint('正在上传并识别…');
       setIsSending(true);
       const prefs = await getInterviewPrefs();
+      const aiIdToUse = 'interview-coach';
       const feedbackMode = prefs.feedbackMode;
       const interviewLanguage = prefs.interviewLanguage;
       const userMsgId = mkId();
@@ -987,7 +1008,7 @@ export default function InterviewScreen() {
             userId,
             conversationId: conversationIdRef.current,
             roleId,
-            aiId: getDefaultAiId(),
+            aiId: aiIdToUse,
             interviewCompleted: nextStateForCompleted.stage === 'closing_done',
             interviewPhase: getInterviewPhaseForApi(nextStateForCompleted),
             feedbackMode,
@@ -1050,7 +1071,7 @@ export default function InterviewScreen() {
                   feedbackMode,
                   interviewLanguage,
                 }).state;
-            setEngine(ns);
+            setEngine(ns as EngineState);
             return withAssistant;
           }
           const ns = endedByBackend
@@ -1063,7 +1084,7 @@ export default function InterviewScreen() {
                 feedbackMode,
                 interviewLanguage,
               }).state;
-          setEngine(ns);
+          setEngine(ns as EngineState);
           return mapped;
         });
 
@@ -1133,6 +1154,7 @@ export default function InterviewScreen() {
     scheduleScrollToEnd,
     scrollToEnd,
     sendText,
+    streamBubbleOpacity,
     userId,
   ]);
 
@@ -1669,17 +1691,29 @@ export default function InterviewScreen() {
             },
           ]}
           pointerEvents="box-none">
-          <Pressable
-            onPress={() => void addInterviewTabWithRole('java_backend')}
-            style={({ pressed }) => [styles.newTabDropdownRow, { opacity: pressed ? 0.75 : 1 }]}>
-            <ThemedText style={styles.newTabDropdownText}>Java后端</ThemedText>
-          </Pressable>
-          <View style={[styles.newTabDropdownDivider, { backgroundColor: palette.cardBorder }]} />
-          <Pressable
-            onPress={() => void addInterviewTabWithRole('web_frontend')}
-            style={({ pressed }) => [styles.newTabDropdownRow, { opacity: pressed ? 0.75 : 1 }]}>
-            <ThemedText style={styles.newTabDropdownText}>web前端</ThemedText>
-          </Pressable>
+          {newChatRoleChoices.length > 0 ? (
+            newChatRoleChoices.map((row, i) => (
+              <React.Fragment key={row.roleId}>
+                <Pressable
+                  onPress={() => void addInterviewTabWithRole(row.roleId)}
+                  style={({ pressed }) => [styles.newTabDropdownRow, { opacity: pressed ? 0.75 : 1 }]}>
+                  <ThemedText style={styles.newTabDropdownText}>{row.label}</ThemedText>
+                </Pressable>
+                {i !== newChatRoleChoices.length - 1 ? (
+                  <View style={[styles.newTabDropdownDivider, { backgroundColor: palette.cardBorder }]} />
+                ) : null}
+              </React.Fragment>
+            ))
+          ) : (
+            <Pressable
+              onPress={() => {
+                setNewTabMenuOpen(false);
+                router.push('/profile');
+              }}
+              style={({ pressed }) => [styles.newTabDropdownRow, { opacity: pressed ? 0.75 : 1 }]}>
+              <ThemedText style={styles.newTabDropdownText}>去个人中心选择面试官</ThemedText>
+            </Pressable>
+          )}
         </View>
       ) : null}
 

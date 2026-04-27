@@ -44,6 +44,7 @@ export default function RootLayout() {
         <Stack.Screen name="learn-practice" options={{ headerShown: false }} />
         <Stack.Screen name="learn-practice-report" options={{ headerShown: false }} />
         <Stack.Screen name="profile" options={{ headerShown: false }} />
+        <Stack.Screen name="custom-interviewer" options={{ headerShown: false }} />
         <Stack.Screen name="settings" options={{ headerShown: false }} />
         <Stack.Screen name="login" options={{ headerShown: false }} />
         <Stack.Screen name="register" options={{ headerShown: false }} />

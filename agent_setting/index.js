@@ -37,6 +37,8 @@ mongoose.connect(finalUri)
     console.log(`Successfully connected to MongoDB database: ${dbName}!`);
     // 初始化测试用户
     initializeTestUsers();
+    // 初始化内置面试官/岗位目录
+    ensureBuiltinRoleCatalog().catch((e) => console.error('[roles.catalog.init]', e));
   })
   .catch(err => console.error('Connection failed:', err));
 
@@ -143,6 +145,16 @@ const userSchema = new mongoose.Schema({
     interviewRounds: { type: Number, default: 10, min: 5, max: 15 },
     interviewLanguage: { type: String, enum: ['zh', 'en'], default: 'zh' },
     feedbackMode: { type: String, enum: ['per_turn', 'summary'], default: 'per_turn' },
+  },
+  /** 个性化面试官偏好：主/副 aiId（对应 prompts 文件名，不含 .md） */
+  interviewAgentPrefs: {
+    primaryAiId: { type: String, default: null },
+    secondaryAiId: { type: String, default: null },
+  },
+  /** 个性化面试官偏好：主/副 RoleId（动态岗位）；aiId 目前统一为 interview-coach */
+  interviewRolePrefs: {
+    primaryRoleId: { type: String, default: null },
+    secondaryRoleId: { type: String, default: null },
   },
   /** 能力成长曲线：各岗位最近一次大模型分析（非 refresh 时复用） */
   growthInsightLlmByRole: {
@@ -257,6 +269,109 @@ interviewTurnSchema.index({ conversationId: 1, createdAt: 1 });
 const InterviewTurn = mongoose.model('InterviewTurn', interviewTurnSchema);
 const JAVA_INTERVIEW_HISTORY_ROUNDS = 6;
 
+// ==================== Interviewer Role Catalog (dynamic roles) ====================
+const interviewerRoleSchema = new mongoose.Schema({
+  roleId: { type: String, required: true, unique: true, index: true },
+  displayName: { type: String, required: true },
+  /** java | web | python | custom */
+  group: { type: String, default: 'custom' },
+  /** prompt/aiId：当前统一使用 interview-coach */
+  aiId: { type: String, default: 'interview-coach' },
+  /** 对应 agent_setting/knowledges 下的目录 key（如 03_Python_Algorithm） */
+  knowledgeRootKey: { type: String, required: true },
+  createdAt: { type: Date, default: Date.now },
+});
+const InterviewerRole = mongoose.model('InterviewerRole', interviewerRoleSchema);
+
+async function ensureBuiltinRoleCatalog() {
+  const builtins = [
+    { roleId: 'java_backend', displayName: 'Java', group: 'java', aiId: 'interview-coach', knowledgeRootKey: 'java_backend' },
+    { roleId: 'web_frontend', displayName: 'Web', group: 'web', aiId: 'interview-coach', knowledgeRootKey: 'web_frontend' },
+    { roleId: 'python_algorithm', displayName: 'Python', group: 'python', aiId: 'interview-coach', knowledgeRootKey: '03_Python_Algorithm' },
+  ];
+  for (const r of builtins) {
+    await InterviewerRole.updateOne({ roleId: r.roleId }, { $setOnInsert: r }, { upsert: true });
+  }
+}
+
+function slugifyRoleIdPart(s) {
+  const raw = String(s || '').trim().toLowerCase();
+  const out = raw
+    .replace(/[\s/\\]+/g, '_')
+    .replace(/[^a-z0-9_]+/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  return out || 'role';
+}
+
+function buildCustomRoleId(displayName) {
+  const base = slugifyRoleIdPart(displayName).slice(0, 32);
+  const tail = Date.now().toString(36).slice(-4);
+  return `custom_${base}_${tail}`;
+}
+
+async function ensureKnowledgeDirs(knowledgeRootKey) {
+  const rootAbs = path.join(__dirname, 'knowledges', knowledgeRootKey);
+  await fs.promises.mkdir(path.join(rootAbs, 'Basic_Knowledge'), { recursive: true });
+  await fs.promises.mkdir(path.join(rootAbs, 'Practical'), { recursive: true });
+  return rootAbs;
+}
+
+/** GET /api/roles/catalog — 返回可选面试官/岗位（分组） */
+app.get('/api/roles/catalog', async (req, res) => {
+  try {
+    const rows = await InterviewerRole.find({}).sort({ createdAt: 1 }).lean();
+    res.json({
+      roles: rows.map((r) => ({
+        roleId: String(r.roleId),
+        displayName: String(r.displayName),
+        group: String(r.group || 'custom'),
+        aiId: String(r.aiId || 'interview-coach'),
+        knowledgeRootKey: String(r.knowledgeRootKey || ''),
+      })),
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'Failed to load roles catalog' });
+  }
+});
+
+/**
+ * POST /api/roles/custom
+ * body: { displayName }
+ * 创建新 RoleId + 对应 knowledges 目录（Basic_Knowledge/Practical）
+ */
+app.post('/api/roles/custom', async (req, res) => {
+  try {
+    const displayName = String(req.body?.displayName || '').trim();
+    if (!displayName) return res.status(400).json({ error: 'displayName is required' });
+    const roleId = buildCustomRoleId(displayName);
+    const knowledgeRootKey = roleId; // 自定义角色默认与 roleId 同名目录
+
+    await ensureKnowledgeDirs(knowledgeRootKey);
+    await ensureRolePrompts(roleId, displayName);
+    const doc = await InterviewerRole.create({
+      roleId,
+      displayName,
+      group: 'custom',
+      aiId: 'interview-coach',
+      knowledgeRootKey,
+      createdAt: new Date(),
+    });
+    res.json({
+      ok: true,
+      role: {
+        roleId: String(doc.roleId),
+        displayName: String(doc.displayName),
+        group: String(doc.group),
+        aiId: String(doc.aiId),
+        knowledgeRootKey: String(doc.knowledgeRootKey),
+      },
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'Failed to create role' });
+  }
+});
+
 function mapInterviewTurnsForJava(turns, maxRounds = JAVA_INTERVIEW_HISTORY_ROUNDS) {
   const list = Array.isArray(turns) ? turns : [];
   const maxTurns = Math.max(1, maxRounds) * 2;
@@ -346,6 +461,14 @@ function profilePayloadFromUser(userDoc) {
     avatar: userDoc.avatar || null,
     targetRoleId: userDoc.targetRoleId || 'java_backend',
     interviewPrefs: serializeInterviewPrefs(userDoc),
+    interviewAgentPrefs: {
+      primaryAiId: userDoc.interviewAgentPrefs?.primaryAiId || null,
+      secondaryAiId: userDoc.interviewAgentPrefs?.secondaryAiId || null,
+    },
+    interviewRolePrefs: {
+      primaryRoleId: userDoc.interviewRolePrefs?.primaryRoleId || null,
+      secondaryRoleId: userDoc.interviewRolePrefs?.secondaryRoleId || null,
+    },
     motto: userDoc.motto || null,
     currentTheme: userDoc.currentTheme || 'default_light',
   };
@@ -438,7 +561,7 @@ async function handleLearnPracticeSummary(req, res) {
     const data = await learnPracticeLib.summarizePractice({ userId, roleId, rounds });
     const doc = await LearnPracticeSession.create({
       userId,
-      roleId: roleId === 'web_frontend' ? 'web_frontend' : 'java_backend',
+      roleId: roleId === 'web_frontend' ? 'web_frontend' : roleId === 'python_algorithm' ? 'python_algorithm' : 'java_backend',
       overallScore: data.overallScore,
       overallFeedback: data.overallFeedback,
       overallSummary: data.overallSummary ?? '',
@@ -577,7 +700,8 @@ app.post('/auth/register', async (req, res) => {
     /** 目标岗位 + 面试偏好：写入 MongoDB，与个人中心 / PATCH profile 一致 */
     const { targetRoleId, interviewPrefs } = req.body;
     const roleOk =
-      typeof targetRoleId === 'string' && (targetRoleId === 'java_backend' || targetRoleId === 'web_frontend');
+      typeof targetRoleId === 'string' &&
+      (targetRoleId === 'java_backend' || targetRoleId === 'web_frontend' || targetRoleId === 'python_algorithm');
     const newUser = new User({
       username,
       email,
@@ -766,7 +890,7 @@ app.get('/api/users/:username/profile', async (req, res) => {
   try {
     const { username } = req.params;
     const user = await User.findOne({ username }).select(
-      'username email avatar targetRoleId interviewPrefs motto currentTheme',
+      'username email avatar targetRoleId interviewPrefs interviewAgentPrefs interviewRolePrefs motto currentTheme',
     );
     if (!user) {
       return res.status(404).json({ error: 'User not found' });
@@ -793,19 +917,56 @@ function normalizeAvatarInput(avatar) {
 app.patch('/api/users/:username/profile', async (req, res) => {
   try {
     const { username } = req.params;
-    const { targetRoleId, interviewPrefs, email, motto, currentTheme, avatar } = req.body;
+    const { targetRoleId, interviewPrefs, interviewAgentPrefs, interviewRolePrefs, email, motto, currentTheme, avatar } = req.body;
     const user = await User.findOne({ username });
     if (!user) {
       return res.status(404).json({ error: 'User not found' });
     }
-    if (typeof targetRoleId === 'string' && (targetRoleId === 'java_backend' || targetRoleId === 'web_frontend')) {
-      user.targetRoleId = targetRoleId;
+    if (typeof targetRoleId === 'string' && targetRoleId.trim()) {
+      user.targetRoleId = targetRoleId.trim();
     }
     if (interviewPrefs && typeof interviewPrefs === 'object') {
       user.set('interviewPrefs', {
         ...serializeInterviewPrefs(user),
         ...normalizeInterviewPrefsPatch(interviewPrefs),
       });
+    }
+    if (interviewAgentPrefs !== undefined) {
+      if (interviewAgentPrefs === null) {
+        user.set('interviewAgentPrefs', { primaryAiId: null, secondaryAiId: null });
+      } else if (interviewAgentPrefs && typeof interviewAgentPrefs === 'object') {
+        const pick = (v) => {
+          const s = typeof v === 'string' ? v.trim() : '';
+          if (!s) return null;
+          if (!/^[a-zA-Z0-9][a-zA-Z0-9_\-.]{0,80}$/.test(s)) return null;
+          return s;
+        };
+        const next = {
+          primaryAiId: pick(interviewAgentPrefs.primaryAiId),
+          secondaryAiId: pick(interviewAgentPrefs.secondaryAiId),
+        };
+        user.set('interviewAgentPrefs', next);
+      } else {
+        return res.status(400).json({ error: 'interviewAgentPrefs must be object or null' });
+      }
+    }
+    if (interviewRolePrefs !== undefined) {
+      if (interviewRolePrefs === null) {
+        user.set('interviewRolePrefs', { primaryRoleId: null, secondaryRoleId: null });
+      } else if (interviewRolePrefs && typeof interviewRolePrefs === 'object') {
+        const pickRole = (v) => {
+          const s = typeof v === 'string' ? v.trim() : '';
+          if (!s) return null;
+          if (!/^[a-zA-Z0-9][a-zA-Z0-9_\-]{0,80}$/.test(s)) return null;
+          return s;
+        };
+        user.set('interviewRolePrefs', {
+          primaryRoleId: pickRole(interviewRolePrefs.primaryRoleId),
+          secondaryRoleId: pickRole(interviewRolePrefs.secondaryRoleId),
+        });
+      } else {
+        return res.status(400).json({ error: 'interviewRolePrefs must be object or null' });
+      }
     }
     if (avatar !== undefined) {
       const av = normalizeAvatarInput(avatar);
@@ -1376,6 +1537,7 @@ const interviewMeta = require('./lib/interview-meta');
 const interviewDocumentLib = require('./lib/interview-document');
 const aiInterviewerClient = require('./lib/ai-interviewer-client');
 const interviewJavaBridge = require('./lib/interview-java-bridge');
+const { buildZipSingleFile } = require('./lib/zip');
 const multer = require('multer');
 const uploadInterviewVoice = multer({
   storage: multer.memoryStorage(),
@@ -1403,6 +1565,89 @@ const uploadKnowledgeZipMw = multer({
   },
 });
 
+/** 知识库单文件上传：Markdown（.md） */
+const uploadKnowledgeMdMw = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 3 * 1024 * 1024 },
+  fileFilter: (req, file, cb) => {
+    const n = String(file.originalname || '').toLowerCase();
+    if (n.endsWith('.md')) return cb(null, true);
+    cb(new Error('仅支持 .md'));
+  },
+});
+
+async function ensureRolePrompts(roleId, displayName) {
+  const rid = String(roleId || '').trim();
+  if (!rid) return;
+  const safe = rid.replace(/[^a-zA-Z0-9_\-]/g, '');
+  if (!safe) return;
+  const baseDir = path.join(__dirname, 'prompts', 'roles', safe);
+  await fs.promises.mkdir(baseDir, { recursive: true });
+
+  const writeIfMissing = async (rel, content) => {
+    const full = path.join(baseDir, rel);
+    try {
+      await fs.promises.access(full);
+      return;
+    } catch {
+      /* create */
+    }
+    await fs.promises.writeFile(full, content, 'utf8');
+  };
+
+  const titleName = String(displayName || safe).trim() || safe;
+  await writeIfMissing(
+    'interview-coach.md',
+    `# ${titleName} · 模拟面试\n\n你是该岗位的面试官：态度严肃、严谨，专业克制。请结合知识库片段提问与追问，避免套话与跑题。\n`,
+  );
+  await writeIfMissing(
+    'feedback.md',
+    `# 面试打分 · ${titleName}（备用）\n\n> 正常情况由服务端先并入 **feedback.md** 再追加岗位句。若你只看到本文件，说明未加载到 feedback.md，请仍按下列执行。\n\n**岗位**：技术评语须贴合 **${titleName}**；避免把其它岗位主线当作本岗主线。\n`,
+  );
+  await writeIfMissing(
+    'learn-practice-questions.md',
+    `# 个性化提升 · 练习出题（${titleName}）\n\n**岗位边界（极其重要）**：\n\n- 当前为 **${titleName}** 练习；10 道题必须全部属于本岗位核心考点。\n\n**本岗题目覆盖侧重**：请围绕本岗位核心知识点覆盖基础到综合。\n`,
+  );
+  await writeIfMissing(
+    'learn-practice-grade.md',
+    `# 个性化提升 · 单题点评（${titleName}）\n\n你是资深 **${titleName}** 面试官：严肃、严谨，评语专业克制；保持面试官口吻。\n\n用户消息可能含知识库片段，可参考；仍以题目与作答为主。\n`,
+  );
+
+  try {
+    await promptLoader.buildIndex();
+  } catch {
+    /* ignore */
+  }
+}
+
+function safeKnowledgeCategory(v) {
+  const t = String(v || '').trim();
+  if (t === 'Basic_Knowledge' || t === 'Practical') return t;
+  return null;
+}
+
+function safeKnowledgeRootKey(v) {
+  const raw = String(v || '').trim();
+  const key = raw || '03_Python_Algorithm';
+  // allow digits/letters/_- and keep existing repo naming convention
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9_\-\.]{0,64}$/.test(key)) return '03_Python_Algorithm';
+  return key;
+}
+
+function safeFileStemFromName(name) {
+  const n = String(name || '').trim();
+  const base = path.basename(n);
+  const lower = base.toLowerCase();
+  if (!lower.endsWith('.md')) return null;
+  const stem = base.replace(/\.md$/i, '');
+  const cleaned = stem
+    .replace(/[^\w\u4e00-\u9fa5\-. ]+/g, '_')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 80);
+  return cleaned || 'knowledge';
+}
+
 /** GET /api/knowledge/stats — 知识库索引配置与当前文件数 */
 app.get('/api/knowledge/stats', async (req, res) => {
   try {
@@ -1427,6 +1672,73 @@ app.post('/api/knowledge/search', async (req, res) => {
     res.json(result);
   } catch (err) {
     res.status(500).json({ error: err.message });
+  }
+});
+
+/**
+ * POST /api/knowledge/upload-md
+ * multipart/form-data:
+ * - file: .md
+ * - category: Basic_Knowledge | Practical
+ * - knowledgeRootKey: default 03_Python_Algorithm
+ *
+ * 行为：
+ * - 永远先落盘到 agent_setting/knowledges/<knowledgeRootKey>/<category>/
+ * - invalidateCache 让本地兜底检索立即可用
+ * - 若配置 AI_INTERVIEWER_BASE_URL，则将同一文件打包 zip 发送到 Java /knowledge-document/upload-batch
+ */
+app.post('/api/knowledge/upload-md', uploadKnowledgeMdMw.single('file'), async (req, res) => {
+  try {
+    if (!req.file?.buffer) {
+      return res.status(400).json({ error: '缺少 multipart 字段 file（.md）' });
+    }
+    const category = safeKnowledgeCategory(req.body?.category);
+    if (!category) {
+      return res.status(400).json({ error: 'category 必须为 Basic_Knowledge 或 Practical' });
+    }
+    const knowledgeRootKey = safeKnowledgeRootKey(req.body?.knowledgeRootKey);
+    const stem = safeFileStemFromName(req.file.originalname) || 'knowledge';
+    const safeName = `${stem}.md`;
+
+    const knowledgeRootAbs = path.join(__dirname, 'knowledges', knowledgeRootKey);
+    const targetDir = path.join(knowledgeRootAbs, category);
+    await fs.promises.mkdir(targetDir, { recursive: true });
+    const absPath = path.join(targetDir, safeName);
+    await fs.promises.writeFile(absPath, req.file.buffer);
+
+    try {
+      knowledge.invalidateCache();
+    } catch (_) {
+      /* ignore */
+    }
+
+    let java = null;
+    if (aiInterviewerClient.isConfigured()) {
+      try {
+        const zipPathInZip = `${knowledgeRootKey}/${category}/${safeName}`.replace(/\\/g, '/');
+        const zipBuf = buildZipSingleFile({ pathInZip: zipPathInZip, data: req.file.buffer, mtime: new Date() });
+        const message = await aiInterviewerClient.uploadKnowledgeZip(zipBuf, `knowledge-${knowledgeRootKey}.zip`);
+        java = { ok: true, message };
+      } catch (e) {
+        java = { ok: false, error: e?.message ? String(e.message) : String(e) };
+      }
+    } else {
+      java = { ok: false, error: '未配置 AI_INTERVIEWER_BASE_URL（仅本地兜底可用）' };
+    }
+
+    return res.json({
+      ok: true,
+      saved: {
+        knowledgeRootKey,
+        category,
+        fileName: safeName,
+        absPath,
+      },
+      java,
+    });
+  } catch (err) {
+    const msg = err && err.message ? String(err.message) : '上传失败';
+    return res.status(500).json({ error: msg });
   }
 });
 
@@ -1463,6 +1775,170 @@ app.get('/api/ai/prompts/:name', async (req, res) => {
     res.type('text/markdown; charset=utf-8').send(text);
   } catch (err) {
     res.status(404).json({ error: err.message });
+  }
+});
+
+function slugifyAiIdPart(s) {
+  const raw = String(s || '').trim().toLowerCase();
+  const out = raw
+    .replace(/[\s/\\]+/g, '-')
+    .replace(/[^a-z0-9\-_]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return out || 'agent';
+}
+
+async function fileExists(p) {
+  try {
+    await fs.promises.stat(p);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function readKnowledgeSamples(knowledgeRootKey, maxFiles = 6, maxCharsPerFile = 900) {
+  const root = path.join(__dirname, 'knowledges', knowledgeRootKey);
+  const buckets = ['Basic_Knowledge', 'Practical'];
+  const out = [];
+  for (const b of buckets) {
+    const dir = path.join(root, b);
+    let entries = [];
+    try {
+      entries = await fs.promises.readdir(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const ent of entries) {
+      if (out.length >= maxFiles) break;
+      if (!ent.isFile()) continue;
+      const name = ent.name;
+      if (!name.toLowerCase().endsWith('.md')) continue;
+      const full = path.join(dir, name);
+      let text = '';
+      try {
+        text = await fs.promises.readFile(full, 'utf8');
+      } catch {
+        continue;
+      }
+      const trimmed = String(text || '').trim();
+      if (!trimmed) continue;
+      out.push({
+        category: b,
+        file: `${knowledgeRootKey}/${b}/${name}`.replace(/\\/g, '/'),
+        excerpt: trimmed.length > maxCharsPerFile ? `${trimmed.slice(0, maxCharsPerFile)}…` : trimmed,
+      });
+    }
+  }
+  return out;
+}
+
+/**
+ * POST /api/ai/agents/generate
+ * body JSON:
+ * - agentDisplayName: string
+ * - basePrompt: string (default interview-coach)
+ * - knowledgeRootKey: string (default 03_Python_Algorithm)
+ * - interviewLanguage?: zh|en (optional; affects wording only)
+ *
+ * 返回：{ aiId, promptFile, promptText }
+ */
+app.post('/api/ai/agents/generate', async (req, res) => {
+  try {
+    const body = req.body || {};
+    const agentDisplayName = String(body.agentDisplayName || '').trim();
+    if (!agentDisplayName) {
+      return res.status(400).json({ error: 'agentDisplayName is required' });
+    }
+    const basePrompt = String(body.basePrompt || 'interview-coach').trim() || 'interview-coach';
+    const knowledgeRootKey = safeKnowledgeRootKey(body.knowledgeRootKey);
+    const interviewLanguage = body.interviewLanguage === 'en' ? 'en' : 'zh';
+
+    let basePromptText = '';
+    try {
+      basePromptText = await promptLoader.getPromptText(basePrompt);
+    } catch {
+      basePromptText = await promptLoader.getPromptText('interview-coach').catch(() => '');
+    }
+
+    const samples = await readKnowledgeSamples(knowledgeRootKey, 6, 900);
+    const samplesText =
+      samples.length > 0
+        ? samples
+            .map((s, i) => `【样例 ${i + 1}】(${s.category}) ${s.file}\n${s.excerpt}`)
+            .join('\n\n')
+        : '（未在本地找到样例知识文件；仍需生成一个可用的面试官提示词。）';
+
+    const idBase = slugifyAiIdPart(`${knowledgeRootKey}-${agentDisplayName}`.slice(0, 60));
+    let aiId = `custom-${idBase}`;
+    // avoid collisions
+    const promptsDir = promptLoader.PROMPTS_DIR;
+    let promptFile = `${aiId}.md`;
+    for (let i = 0; i < 20; i++) {
+      const full = path.join(promptsDir, promptFile);
+      if (!(await fileExists(full))) break;
+      aiId = `custom-${idBase}-${Date.now().toString(36).slice(-4)}${i ? `-${i}` : ''}`;
+      promptFile = `${aiId}.md`;
+    }
+
+    const system =
+      interviewLanguage === 'en'
+        ? 'You are a prompt engineer for a technical interview agent. Output a single Markdown prompt. No code fences.'
+        : '你是一名提示词工程师，请为「技术模拟面试官」生成一份可直接运行的 Markdown 提示词。只输出一份 markdown 正文，不要加代码围栏。';
+
+    const user = [
+      `目标：生成一个新的 agent 提示词（system prompt），用于后端 aiContext.js 读取后作为 system。`,
+      `agentDisplayName: ${agentDisplayName}`,
+      `aiId: ${aiId}`,
+      `knowledgeRootKey: ${knowledgeRootKey}`,
+      '',
+      '约束：',
+      '- 语言：提示词正文用中文（除非另有要求）。',
+      '- 风格：口语化面试官；追问递进；避免长篇大论的条目清单。',
+      '- 重点：该 agent 要优先围绕该知识库领域出题与追问；必要时也能评价与给建议。',
+      '- 必须包含一段「知识库使用说明」：提示模型要结合用户消息中的“知识库参考片段”进行提问/追问/评价，但不要照读原文。',
+      '',
+      '参考 base prompt（可复用其结构与底线约束，但不要把明显与本场无关的部分硬拷贝）：',
+      '---',
+      basePromptText || '（base prompt 缺失）',
+      '---',
+      '',
+      '本地知识库样例片段（用于学习语料风格与考点范围）：',
+      '---',
+      samplesText,
+      '---',
+      '',
+      '输出要求：只输出最终提示词 markdown 正文。',
+    ].join('\n');
+
+    const out = await llm.chatCompletion({
+      messages: [
+        { role: 'system', content: system },
+        { role: 'user', content: user },
+      ],
+      temperature: 0.4,
+    });
+
+    const promptText = String(out.text || '').trim();
+    if (!promptText) {
+      return res.status(500).json({ error: 'LLM returned empty prompt' });
+    }
+
+    const fullPath = path.join(promptsDir, promptFile);
+    await fs.promises.writeFile(fullPath, promptText, 'utf8');
+
+    return res.json({
+      ok: true,
+      aiId,
+      promptFile,
+      promptText,
+      knowledgeRootKey,
+      basePrompt,
+      samplesUsed: samples.length,
+    });
+  } catch (err) {
+    const status = err?.code === 'NO_API_KEY' || err?.code === 'NO_MODEL' ? 400 : 500;
+    return res.status(status).json({ error: err?.message ? String(err.message) : String(err), code: err?.code });
   }
 });
 

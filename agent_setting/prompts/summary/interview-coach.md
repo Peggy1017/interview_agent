@@ -13,3 +13,4 @@
 若面试走 **AI_Interviewer**，检索来自 **Elasticsearch**（由 **`POST /knowledge-document/upload-batch`** 上传 ZIP 建库），与上述目录无自动同步。
 
 若直接指定其它 `aiId`（自定义文件名），则不再自动按岗位切换，仍以你指定的提示词为准。
+

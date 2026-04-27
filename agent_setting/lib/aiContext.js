@@ -10,7 +10,10 @@ const prompts = require('./prompts');
 
 function normalizeInterviewRoleId(roleId) {
   const r = String(roleId || '').trim();
-  return r === 'web_frontend' ? 'web_frontend' : 'java_backend';
+  if (r === 'web_frontend' || r === 'java_backend' || r === 'python_algorithm') return r;
+  // allow custom roleId to flow through for knowledge prefix selection and role lock,
+  // but prompts routing will fall back to java/web/python defaults unless a custom prompt key is passed.
+  return r || 'java_backend';
 }
 
 /**
@@ -21,12 +24,16 @@ function resolveInterviewPromptKey(promptNameOrAiId, roleId) {
   const raw = String(promptNameOrAiId || 'interview-coach').trim();
   const rid = normalizeInterviewRoleId(roleId);
   if (raw === 'interview-coach') {
-    return rid === 'web_frontend' ? 'interview-coach-web' : 'interview-coach-java';
+    if (rid === 'web_frontend') return 'interview-coach-web';
+    if (rid === 'python_algorithm') return 'interview-coach-python';
+    // custom roles: prompts/roles/<roleId>/interview-coach.md
+    if (rid !== 'java_backend') return `roles/${rid}/interview-coach`;
+    return 'interview-coach-java';
   }
   return raw;
 }
 
-const INTERVIEW_COACH_MERGE_KEYS = new Set(['interview-coach-web', 'interview-coach-java']);
+const INTERVIEW_COACH_MERGE_KEYS = new Set(['interview-coach-web', 'interview-coach-java', 'interview-coach-python']);
 
 /**
  * 岗位专条 + interview-coach-shared.md，去重且保持与原先两段拼接等价的语义。
@@ -70,7 +77,11 @@ async function loadInterviewCoachSystemPrompt(roleId, promptNameOrAiId) {
 /** 知识库目录前缀（knowledges 下子目录），与岗位一一对应 */
 function knowledgePathPrefixForRole(roleId) {
   const rid = normalizeInterviewRoleId(roleId);
-  return rid === 'web_frontend' ? 'web_frontend' : 'java_backend';
+  if (rid === 'web_frontend') return 'web_frontend';
+  if (rid === 'python_algorithm') return '03_Python_Algorithm';
+  // custom roles: use roleId as knowledgeRootKey prefix (matches /api/roles/custom default)
+  if (rid !== 'java_backend') return rid;
+  return 'java_backend';
 }
 
 function countFilesUnderKnowledgePrefix(files, prefix) {
@@ -231,18 +242,23 @@ function appendInterviewRoleLock(system, roleId, interviewLanguage) {
   const lang = interviewLanguage === 'en' ? 'en' : 'zh';
   const base = String(system || '').trim();
   if (lang === 'en') {
-    const title = rid === 'web_frontend' ? 'Web Frontend' : 'Java Backend';
+    const title = rid === 'web_frontend' ? 'Web Frontend' : rid === 'python_algorithm' ? 'Python Algorithms' : 'Java Backend';
     const forbid =
       rid === 'web_frontend'
-        ? 'Do not conduct this session as Java backend (JVM, Spring, distributed storage, billion-scale backend algorithms as the main line).'
-        : 'Do not conduct this session as web frontend (React/Vue, build tooling, CSS as the main line).';
+        ? 'Do not conduct this session as Java backend (JVM, Spring, distributed storage as the main line) or as Python algorithms (DSA/complexity as the main line).'
+        : rid === 'python_algorithm'
+          ? 'Do not conduct this session as Java backend (JVM, Spring, distributed storage as the main line) or as web frontend (React/Vue, build tooling, CSS as the main line).'
+          : 'Do not conduct this session as web frontend (React/Vue, build tooling, CSS as the main line) or as Python algorithms (DSA/complexity as the main line).';
     return `${base}\n\n【Session role lock】\n- Role is fixed as **${title}** for the whole session.\n- ${forbid}\n- If the candidate mentions another track in passing, do not switch exams or say they "previously chose" it; one short redirect, then stay on ${title}.`;
   }
-  const title = rid === 'web_frontend' ? 'Web 前端工程师' : 'Java 后端工程师';
+  const title =
+    rid === 'web_frontend' ? 'Web 前端工程师' : rid === 'python_algorithm' ? 'Python 算法工程师' : 'Java 后端工程师';
   const focusLine =
     rid === 'web_frontend'
-      ? '**本场主线**请锚定在 **Web 前端**：出题与追问优先围绕 JS/TS、框架、工程化、性能与网络等（知识库：`web_frontend`）。JVM、Spring、分布式后端等**仅在与前端协作相关时点到为止**，更适合作为背景而非整场主线。'
-      : '**本场主线**请锚定在 **Java 后端**：出题与追问优先围绕 JVM、并发、Spring、存储与中间件、分布式等（知识库：`java_backend`）。React/Vue、构建工具、CSS 等**仅在与后端协作或接口边界相关时点到为止**，更适合作为背景而非整场主线。';
+      ? '**本场主线**请锚定在 **Web 前端**：出题与追问优先围绕 JS/TS、框架、工程化、性能与网络等（知识库：`web_frontend`）。JVM、Spring、分布式后端、算法刷题等**仅在与前端协作相关时点到为止**，更适合作为背景而非整场主线。'
+      : rid === 'python_algorithm'
+        ? '**本场主线**请锚定在 **Python 算法**：出题与追问优先围绕数据结构与算法、复杂度、正确性与边界、实现细节与题型方法论等（知识库：`03_Python_Algorithm`）。JVM/Spring、前端框架与工程化等**仅在背景类类比时点到为止**，更适合作为背景而非整场主线。'
+        : '**本场主线**请锚定在 **Java 后端**：出题与追问优先围绕 JVM、并发、Spring、存储与中间件、分布式等（知识库：`java_backend`）。React/Vue、构建工具、CSS、算法刷题等**仅在与后端协作或边界相关时点到为止**，更适合作为背景而非整场主线。';
   return `${base}\n\n【本场岗位锁定】\n- 系统指定本场为 **${title}**（roleId），全程不变。\n- ${focusLine}\n- 候选人若顺带提到「也在准备另一方向」「全栈」等，**仍以本场 ${title} 为准**；可一句温和确认当前考察方向，**不必**改考另一岗或编造「你之前说过选某栈」之类的话术。若明显跑题，**一句**礼貌拉回 **${title}** 后再出题。`;
 }
 
@@ -265,6 +281,8 @@ const FEEDBACK_ROLE_APPEND = {
     '\n\n---\n\n【收尾 · Web 岗位口径】技术评语请**优先**落在 **JS/TS、框架、工程化、性能、浏览器与网络**；JVM、Spring、分布式后端等**宜作辅助参照**，避免压过前端主线。',
   java_backend:
     '\n\n---\n\n【收尾 · Java 岗位口径】技术评语请**优先**落在 **JVM、并发、Spring、存储与中间件、分布式**；React/Vue、构建工具、CSS 等**宜作辅助参照**，避免压过后端主线。',
+  python_algorithm:
+    '\n\n---\n\n【收尾 · Python 算法口径】技术评语请**优先**落在 **数据结构与算法、复杂度分析、边界条件与正确性、代码实现与可读性、题型方法论**；JVM/Spring/前端工程化等**宜作辅助参照**，避免压过算法主线。',
 };
 
 const FEEDBACK_ROLE_APPEND_EN = {
@@ -272,6 +290,8 @@ const FEEDBACK_ROLE_APPEND_EN = {
     '\n\n---\n\n[Closing · Web track] **Prioritize** technical comments in **JS/TS, frameworks, engineering, performance, browser & network**; JVM/Spring/distributed backend are **supporting context**—keep the Web line primary.',
   java_backend:
     '\n\n---\n\n[Closing · Java track] **Prioritize** technical comments in **JVM, concurrency, Spring, storage/middleware, distributed systems**; React/Vue/build tools/CSS are **supporting context**—keep the backend line primary.',
+  python_algorithm:
+    '\n\n---\n\n[Closing · Python Algo track] **Prioritize** technical comments in **data structures & algorithms, complexity, edge cases & correctness, implementation quality, problem patterns**; backend/frontend stacks are **supporting context**—keep the algorithm line primary.',
 };
 
 /**
@@ -298,16 +318,16 @@ async function mergeFeedbackScoringPrompt(system, interviewCompleted, roleId, in
   if (usedGeneric) {
     const roleExtra =
       lang === 'en'
-        ? rid === 'web_frontend'
-          ? FEEDBACK_ROLE_APPEND_EN.web_frontend
-          : FEEDBACK_ROLE_APPEND_EN.java_backend
-        : rid === 'web_frontend'
-          ? FEEDBACK_ROLE_APPEND.web_frontend
-          : FEEDBACK_ROLE_APPEND.java_backend;
+        ? (FEEDBACK_ROLE_APPEND_EN[rid] ?? FEEDBACK_ROLE_APPEND_EN.java_backend)
+        : (FEEDBACK_ROLE_APPEND[rid] ?? FEEDBACK_ROLE_APPEND.java_backend);
     fb = String(fb).trim() + roleExtra;
   } else {
     const prefer =
-      rid === 'web_frontend' ? ['feedback-web', 'feedback-java'] : ['feedback-java', 'feedback-web'];
+      rid === 'python_algorithm'
+        ? ['feedback-python', 'feedback-web', 'feedback-java']
+        : rid === 'web_frontend'
+          ? ['feedback-web', 'feedback-java', 'feedback-python']
+          : ['feedback-java', 'feedback-web', 'feedback-python'];
     let fallbackHead = '';
     for (const name of prefer) {
       try {

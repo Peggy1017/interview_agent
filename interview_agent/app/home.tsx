@@ -22,7 +22,7 @@ import {
   getInterviewResumeParams,
 } from '@/lib/api/interviews';
 import { prefetchUserProfile } from '@/lib/api/user-profile';
-import { getAvatarUrl, getMotto, getTargetRoleId, getUsername } from '@/lib/auth/session';
+import { getAvatarUrl, getInterviewRolePrefs, getMotto, getTargetRoleId, getUsername } from '@/lib/auth/session';
 import { getRole, sortRolesByPreference, type RoleId } from '@/lib/content/roles';
 import { prefetchInsightCaches } from '@/lib/insight-prefetch';
 import { useFocusEffect, useRouter } from 'expo-router';
@@ -125,6 +125,8 @@ export default function HomeScreen() {
   const [completedForTargetRole, setCompletedForTargetRole] = useState<number | null>(null);
   const [avatarUri, setAvatarUri] = useState<string | null>(null);
   const [motto, setMotto] = useState<string>('保持稳定输出，持续变强。');
+  const [primaryRoleId, setPrimaryRoleId] = useState<string>('');
+  const [secondaryRoleId, setSecondaryRoleId] = useState<string>('');
 
   const interviewNavLock = useRef(false);
   /** 已登录用户进入首页后预拉一次个人资料，减轻「个人中心」首屏等待 */
@@ -155,7 +157,7 @@ export default function HomeScreen() {
     let scoreRole: RoleId = 'java_backend';
     try {
       const tid = await getTargetRoleId();
-      const rid = (tid === 'web_frontend' || tid === 'java_backend' ? tid : 'java_backend') as RoleId;
+      const rid = ((tid as string) || 'java_backend') as RoleId;
       scoreRole = rid;
       setTargetRoleId(rid);
       setTargetRoleName(getRole(rid).name);
@@ -176,6 +178,15 @@ export default function HomeScreen() {
       if (m) setMotto(m);
     } catch {
       /* ignore */
+    }
+
+    try {
+      const rp = await getInterviewRolePrefs();
+      setPrimaryRoleId(rp.primaryRoleId ?? '');
+      setSecondaryRoleId(rp.secondaryRoleId ?? '');
+    } catch {
+      setPrimaryRoleId('');
+      setSecondaryRoleId('');
     }
 
     const base = getApiBaseUrl();
@@ -233,6 +244,7 @@ export default function HomeScreen() {
       { key: 'history', label: '历史记录', icon: 'chart.line.uptrend.xyaxis', onPress: () => router.push('/history') },
       { key: 'growth', label: '能力总评', icon: 'paperplane.fill', onPress: () => router.push('/growth') },
       { key: 'learn', label: '个性化提升', icon: 'paperclip', onPress: () => router.push('/learn') },
+      { key: 'custom', label: '定制面试官', icon: 'sparkles', onPress: () => router.push('/custom-interviewer' as never) },
       { key: 'profile', label: '个人中心', icon: 'person.crop.circle.fill', onPress: () => router.push('/profile') },
     ],
     [router],
@@ -278,7 +290,16 @@ export default function HomeScreen() {
     [palette.cardBorder],
   );
 
-  const rolesOrderedForHome = useMemo(() => sortRolesByPreference(targetRoleId), [targetRoleId]);
+  const rolesOrderedForHome = useMemo(() => {
+    const ordered = sortRolesByPreference(targetRoleId);
+    const preferred = primaryRoleId ? ordered.find((r) => r.id === primaryRoleId) : null;
+    const secondary = secondaryRoleId ? ordered.find((r) => r.id === secondaryRoleId) : null;
+
+    /** 首页岗位选择：只展示个人中心选择的两个面试官卡片（主/副）；允许只选一个；去重 */
+    const picked = [preferred, secondary].filter(Boolean) as typeof ordered;
+    const deduped = picked.filter((r, i, arr) => arr.findIndex((x) => x.id === r.id) === i);
+    return deduped;
+  }, [primaryRoleId, secondaryRoleId, targetRoleId]);
 
   return (
     <ThemedView style={[styles.container, { backgroundColor: CREAM_BG }]}>
@@ -364,53 +385,64 @@ export default function HomeScreen() {
                       </ThemedText>
                     </CardHeader>
                     <CardBody>
-                      <View style={styles.roleList}>
-                        {rolesOrderedForHome.map((r) => (
-                          <Pressable
-                            key={r.id}
-                            onPress={() => void openInterviewForRole(r.id)}
-                            style={({ pressed }) => [
-                              styles.roleRow,
-                              {
-                                borderColor: palette.cardBorder,
-                                backgroundColor: CREAM_BG,
-                                transform: [{ translateY: pressed ? 0 : -0.5 }],
-                                shadowOpacity: pressed ? 0.02 : 0.06,
-                              },
-                            ]}>
-                            <View style={styles.roleRowTop}>
-                              <View style={styles.roleTextCol}>
-                                <ThemedText type="defaultSemiBold">{r.name}</ThemedText>
-                                <ThemedText style={[styles.roleSubtitle, { color: palette.icon }]}>{r.subtitle}</ThemedText>
-                              </View>
-                              <View style={styles.roleEntryBtnWrap}>
-                                <AppButton
-                                  title="进入面试"
-                                  onPress={() => void openInterviewForRole(r.id)}
-                                  style={{ backgroundColor: QUICK_ENTRY_BLUE }}
-                                />
-                              </View>
-                            </View>
-                            <ScrollView
-                              horizontal
-                              showsHorizontalScrollIndicator={false}
-                              style={styles.tagRowBelow}
-                              contentContainerStyle={styles.tagRowBelowContent}>
-                              {r.coreStacks.slice(0, 4).map((t) => (
-                                <View
-                                  key={t}
-                                  style={[
-                                    styles.tag,
-                                    styles.tagCompact,
-                                    { backgroundColor: 'rgba(22,119,255,0.10)', borderColor: 'rgba(22,119,255,0.25)' },
-                                  ]}>
-                                  <ThemedText style={{ color: palette.tint, fontSize: 11, fontWeight: '700' }}>{t}</ThemedText>
+                      {rolesOrderedForHome.length === 0 ? (
+                        <View style={{ gap: 10 }}>
+                          <ThemedText style={{ color: palette.icon, fontSize: 13, lineHeight: 18 }}>
+                            还未在「个人中心」选择主/副面试官岗位。
+                          </ThemedText>
+                          <View style={{ alignItems: 'flex-start' }}>
+                            <AppButton title="去个人中心选择" onPress={() => router.push('/profile')} />
+                          </View>
+                        </View>
+                      ) : (
+                        <View style={styles.roleList}>
+                          {rolesOrderedForHome.map((r) => (
+                            <Pressable
+                              key={r.id}
+                              onPress={() => void openInterviewForRole(r.id)}
+                              style={({ pressed }) => [
+                                styles.roleRow,
+                                {
+                                  borderColor: palette.cardBorder,
+                                  backgroundColor: CREAM_BG,
+                                  transform: [{ translateY: pressed ? 0 : -0.5 }],
+                                  shadowOpacity: pressed ? 0.02 : 0.06,
+                                },
+                              ]}>
+                              <View style={styles.roleRowTop}>
+                                <View style={styles.roleTextCol}>
+                                  <ThemedText type="defaultSemiBold">{r.name}</ThemedText>
+                                  <ThemedText style={[styles.roleSubtitle, { color: palette.icon }]}>{r.subtitle}</ThemedText>
                                 </View>
-                              ))}
-                            </ScrollView>
-                          </Pressable>
-                        ))}
-                      </View>
+                                <View style={styles.roleEntryBtnWrap}>
+                                  <AppButton
+                                    title="进入面试"
+                                    onPress={() => void openInterviewForRole(r.id)}
+                                    style={{ backgroundColor: QUICK_ENTRY_BLUE }}
+                                  />
+                                </View>
+                              </View>
+                              <ScrollView
+                                horizontal
+                                showsHorizontalScrollIndicator={false}
+                                style={styles.tagRowBelow}
+                                contentContainerStyle={styles.tagRowBelowContent}>
+                                {r.coreStacks.slice(0, 4).map((t) => (
+                                  <View
+                                    key={t}
+                                    style={[
+                                      styles.tag,
+                                      styles.tagCompact,
+                                      { backgroundColor: 'rgba(22,119,255,0.10)', borderColor: 'rgba(22,119,255,0.25)' },
+                                    ]}>
+                                    <ThemedText style={{ color: palette.tint, fontSize: 11, fontWeight: '700' }}>{t}</ThemedText>
+                                  </View>
+                                ))}
+                              </ScrollView>
+                            </Pressable>
+                          ))}
+                        </View>
+                      )}
                     </CardBody>
                   </Card>
 
@@ -431,7 +463,7 @@ export default function HomeScreen() {
                           { label: '历史面试记录', to: '/history' },
                           { label: '能力总评', to: '/growth' },
                           { label: '个性化学习提升', to: '/learn' },
-                          { label: '个人中心', to: '/profile' },
+                          { label: '定制面试官', to: '/custom-interviewer' },
                         ].map((x) => (
                           <Pressable
                             key={x.label}
@@ -509,53 +541,64 @@ export default function HomeScreen() {
                   </ThemedText>
                 </CardHeader>
                 <CardBody>
-                  <View style={styles.roleList}>
-                    {rolesOrderedForHome.map((r) => (
-                      <Pressable
-                        key={r.id}
-                        onPress={() => void openInterviewForRole(r.id)}
-                        style={({ pressed }) => [
-                          styles.roleRow,
-                          {
-                            borderColor: palette.cardBorder,
-                            backgroundColor: CREAM_BG,
-                            transform: [{ translateY: pressed ? 0 : -0.5 }],
-                            shadowOpacity: pressed ? 0.02 : 0.06,
-                          },
-                        ]}>
-                        <View style={styles.roleRowTop}>
-                          <View style={styles.roleTextCol}>
-                            <ThemedText type="defaultSemiBold">{r.name}</ThemedText>
-                            <ThemedText style={[styles.roleSubtitle, { color: palette.icon }]}>{r.subtitle}</ThemedText>
-                          </View>
-                          <View style={styles.roleEntryBtnWrap}>
-                            <AppButton
-                              title="进入面试"
-                              onPress={() => void openInterviewForRole(r.id)}
-                              style={{ backgroundColor: QUICK_ENTRY_BLUE }}
-                            />
-                          </View>
-                        </View>
-                        <ScrollView
-                          horizontal
-                          showsHorizontalScrollIndicator={false}
-                          style={styles.tagRowBelow}
-                          contentContainerStyle={styles.tagRowBelowContent}>
-                          {r.coreStacks.slice(0, 4).map((t) => (
-                            <View
-                              key={t}
-                              style={[
-                                styles.tag,
-                                styles.tagCompact,
-                                { backgroundColor: 'rgba(22,119,255,0.10)', borderColor: 'rgba(22,119,255,0.25)' },
-                              ]}>
-                              <ThemedText style={{ color: palette.tint, fontSize: 11, fontWeight: '700' }}>{t}</ThemedText>
+                  {rolesOrderedForHome.length === 0 ? (
+                    <View style={{ gap: 10 }}>
+                      <ThemedText style={{ color: palette.icon, fontSize: 13, lineHeight: 18 }}>
+                        还未在「个人中心」选择主/副面试官岗位。
+                      </ThemedText>
+                      <View style={{ alignItems: 'flex-start' }}>
+                        <AppButton title="去个人中心选择" onPress={() => router.push('/profile')} />
+                      </View>
+                    </View>
+                  ) : (
+                    <View style={styles.roleList}>
+                      {rolesOrderedForHome.map((r) => (
+                        <Pressable
+                          key={r.id}
+                          onPress={() => void openInterviewForRole(r.id)}
+                          style={({ pressed }) => [
+                            styles.roleRow,
+                            {
+                              borderColor: palette.cardBorder,
+                              backgroundColor: CREAM_BG,
+                              transform: [{ translateY: pressed ? 0 : -0.5 }],
+                              shadowOpacity: pressed ? 0.02 : 0.06,
+                            },
+                          ]}>
+                          <View style={styles.roleRowTop}>
+                            <View style={styles.roleTextCol}>
+                              <ThemedText type="defaultSemiBold">{r.name}</ThemedText>
+                              <ThemedText style={[styles.roleSubtitle, { color: palette.icon }]}>{r.subtitle}</ThemedText>
                             </View>
-                          ))}
-                        </ScrollView>
-                      </Pressable>
-                    ))}
-                  </View>
+                            <View style={styles.roleEntryBtnWrap}>
+                              <AppButton
+                                title="进入面试"
+                                onPress={() => void openInterviewForRole(r.id)}
+                                style={{ backgroundColor: QUICK_ENTRY_BLUE }}
+                              />
+                            </View>
+                          </View>
+                          <ScrollView
+                            horizontal
+                            showsHorizontalScrollIndicator={false}
+                            style={styles.tagRowBelow}
+                            contentContainerStyle={styles.tagRowBelowContent}>
+                            {r.coreStacks.slice(0, 4).map((t) => (
+                              <View
+                                key={t}
+                                style={[
+                                  styles.tag,
+                                  styles.tagCompact,
+                                  { backgroundColor: 'rgba(22,119,255,0.10)', borderColor: 'rgba(22,119,255,0.25)' },
+                                ]}>
+                                <ThemedText style={{ color: palette.tint, fontSize: 11, fontWeight: '700' }}>{t}</ThemedText>
+                              </View>
+                            ))}
+                          </ScrollView>
+                        </Pressable>
+                      ))}
+                    </View>
+                  )}
                 </CardBody>
               </Card>
             </View>
@@ -577,7 +620,7 @@ export default function HomeScreen() {
                     { label: '历史面试记录', to: '/history' },
                     { label: '能力总评', to: '/growth' },
                     { label: '个性化学习提升', to: '/learn' },
-                    { label: '个人中心', to: '/profile' },
+                    { label: '定制面试官', to: '/custom-interviewer' },
                   ].map((x) => (
                     <Pressable
                       key={x.label}

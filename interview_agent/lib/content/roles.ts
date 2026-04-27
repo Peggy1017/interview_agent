@@ -1,4 +1,4 @@
-export type RoleId = 'java_backend' | 'web_frontend';
+export type RoleId = string;
 
 export type InterviewRole = {
   id: RoleId;
@@ -23,12 +23,25 @@ export const ROLES: InterviewRole[] = [
     coreStacks: ['TypeScript', 'React', '状态管理', '工程化', '性能优化', '网络与安全', '可访问性', '测试'],
     evaluationFocus: ['技术深度与边界', '工程化与质量', '性能与体验', '沟通与协作', '项目复盘与数据'],
   },
+  {
+    id: 'python_algorithm',
+    name: 'Python 算法工程师',
+    subtitle: '算法 / 数据结构\n复杂度与边界',
+    coreStacks: ['Python', '数据结构', '算法', '复杂度分析', '常见题型', '代码鲁棒性'],
+    evaluationFocus: ['思路清晰', '复杂度与边界', '实现正确性', '举例与反证', '沟通表达'],
+  },
 ];
 
 export function getRole(roleId: RoleId): InterviewRole {
   const r = ROLES.find((x) => x.id === roleId);
-  if (!r) throw new Error(`Unknown role: ${roleId}`);
-  return r;
+  if (r) return r;
+  return {
+    id: roleId,
+    name: String(roleId),
+    subtitle: '自定义岗位',
+    coreStacks: [],
+    evaluationFocus: [],
+  };
 }
 
 /** 个人中心「目标岗位」优先，其余按 ROLES 原顺序排在后面（首页/岗位页与之一致） */

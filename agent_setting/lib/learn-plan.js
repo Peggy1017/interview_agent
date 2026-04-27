@@ -7,6 +7,7 @@ const llm = require('./llm');
 const ROLE_NAMES = {
   java_backend: 'Java 后端工程师',
   web_frontend: 'Web 前端工程师',
+  python_algorithm: 'Python 算法工程师',
 };
 
 function getInterviewConversation() {
@@ -34,7 +35,12 @@ function scoreOf(doc) {
 
 function oneLineSummary(doc) {
   const parts = [];
-  const rid = doc.roleId === 'web_frontend' ? 'web_frontend' : 'java_backend';
+  const rid =
+    doc.roleId === 'web_frontend'
+      ? 'web_frontend'
+      : doc.roleId === 'python_algorithm'
+        ? 'python_algorithm'
+        : 'java_backend';
   parts.push(`岗位：${ROLE_NAMES[rid] || rid}`);
   const s = scoreOf(doc);
   if (s != null) parts.push(`综合分：${s}`);
