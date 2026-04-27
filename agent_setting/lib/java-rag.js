@@ -21,6 +21,7 @@ async function ragSearchFromJava(query, opts = {}) {
     limit: opts.limit ?? 15,
     improveQuery: opts.improveQuery !== false,
     timeoutMs: opts.timeoutMs,
+    roleId: opts.roleId,
   });
 }
 

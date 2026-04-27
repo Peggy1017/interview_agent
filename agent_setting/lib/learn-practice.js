@@ -197,11 +197,11 @@ async function mergeRagHits(rid, queries, maxTotal) {
   for (const rawQ of queries) {
     const q = String(rawQ || '').trim();
     if (!q) continue;
-    const opts = { limit: 14, snippetChars: 750 };
+    const opts = { limit: 14, snippetChars: 750, roleId: rid };
     if (include && include.length) Object.assign(opts, { pathIncludeAny: include });
     let { hits } = await knowledge.searchKnowledge(q, opts);
     if (hits.length === 0 && include && include.length) {
-      const wide = await knowledge.searchKnowledge(q, { limit: 14, snippetChars: 750 });
+      const wide = await knowledge.searchKnowledge(q, { limit: 14, snippetChars: 750, roleId: rid });
       hits = wide.hits;
       if (hits.length > 0) include = null;
     }

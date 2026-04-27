@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /**
- * MCP（stdio）：提示词 + 知识检索。若配置了 AI_INTERVIEWER_BASE_URL，knowledge_search 走 Java rag-search（ES）；
+ * MCP（stdio）：提示词 + 知识检索。若配置了 AI_INTERVIEWER_BASE_URL，knowledge_search 走 Java
+ * /interview-message/chat（Java 侧内部检索 + SSE 聚合）；
  * 否则扫描 knowledges/ 关键词。注意：stdio 下勿向 stdout 打日志；调试用 console.error。
  */
 require('dotenv').config({ path: require('path').join(__dirname, '..', '.env') });
@@ -23,7 +24,7 @@ server.registerTool(
   {
     title: '搜索知识库',
     description:
-      '已配置 AI_INTERVIEWER_BASE_URL 时调用 Java /knowledge-document/rag-search（ES 混合检索）；否则本地 knowledges 关键词。',
+      '已配置 AI_INTERVIEWER_BASE_URL 时调用 Java /interview-message/chat（ES 混合检索）；否则本地 knowledges 关键词。',
     inputSchema: {
       query: z.string().describe('检索关键词或短句'),
       limit: z.number().int().min(1).max(50).optional().describe('返回条数，默认 12'),

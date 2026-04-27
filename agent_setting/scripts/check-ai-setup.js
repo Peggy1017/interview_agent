@@ -1,13 +1,16 @@
 #!/usr/bin/env node
 /**
- * 不启动 stdio：检查 prompts、LLM 配置；RAG 走 Java（若已配置 AI_INTERVIEWER_BASE_URL）否则本地 knowledges。
+ * 不启动 stdio：检查 prompts、LLM 配置；若已配置 AI_INTERVIEWER_BASE_URL，
+ * 则通过 Java /interview-message/chat 做一次请求格式与 SSE 冒烟验证。
  * 用法: node scripts/check-ai-setup.js
  */
 require('dotenv').config({ path: require('path').join(__dirname, '..', '.env') });
 
+const aiClient = require('../lib/ai-interviewer-client');
 const knowledge = require('../lib/knowledge');
 const prompts = require('../lib/prompts');
 const { buildInterviewContext, resolveInterviewKnowledgePathPrefix } = require('../lib/aiContext');
+const { buildJavaChatRequest } = require('../lib/interview-java-bridge');
 const llm = require('../lib/llm');
 
 /** 与 aiContext.knowledgePathPrefixForRole 一致：检索只扫对应子目录 */
@@ -45,6 +48,25 @@ const REQUIRED_PROMPTS = [
   'learn-practice-summary',
 ];
 
+async function smokeTestJavaInterview(userMessage, roleId) {
+  const reqBody = buildJavaChatRequest({
+    userMessage,
+    roleId,
+    history: [{ role: 'assistant', content: '欢迎参加今天的面试，请做一个简短的自我介绍。' }],
+  });
+  const upstream = await aiClient.interviewChatSse(reqBody, parseInt(process.env.RAG_JAVA_TIMEOUT_MS || '120000', 10));
+  if (!upstream.ok || !upstream.body) {
+    const text = await upstream.text().catch(() => '');
+    throw new Error(`interview-message/chat ${upstream.status}: ${text.slice(0, 800)}`);
+  }
+  const inspected = await aiClient.inspectInterviewSse(upstream.body, { maxEvents: 16, maxDataChars: 220 });
+  return {
+    requestMessages: reqBody.customChatMessageList,
+    fullText: inspected.fullText,
+    events: inspected.events,
+  };
+}
+
 (async () => {
   try {
     const cfg = knowledge.getStatsSync();
@@ -67,9 +89,21 @@ const REQUIRED_PROMPTS = [
       underWebFrontend: nWeb,
       interviewRagPathPrefix: knowledge.useJavaRag() ? '(Java ES，忽略本地路径前缀)' : ragPrefix || '(无子目录文件，已回退全库)',
     });
-    console.log('[hint] Java：rag-search / upload-batch（ZIP）/ interview-message/chat（SSE）');
+    console.log('[hint] Java：/interview-message/chat（内部检索 + SSE）/ upload-batch（ZIP）');
     console.log('[prompts]', names.length ? names.join(', ') : '(none)');
     const userMsg = smokeRole === 'web_frontend' ? 'React 组件生命周期' : 'Spring IoC 是什么';
+    if (knowledge.useJavaRag()) {
+      const javaSmoke = await smokeTestJavaInterview(userMsg, smokeRole);
+      console.log('[javaInterview]', {
+        requestCount: javaSmoke.requestMessages.length,
+        firstType: javaSmoke.requestMessages[0]?.type || null,
+        lastType: javaSmoke.requestMessages[javaSmoke.requestMessages.length - 1]?.type || null,
+        responseChars: javaSmoke.fullText.length,
+      });
+      console.log('[javaInterview.requestSample]', JSON.stringify(javaSmoke.requestMessages, null, 2));
+      console.log('[javaInterview.eventSample]', JSON.stringify(javaSmoke.events, null, 2));
+      console.log('[javaInterview.responsePreview]', javaSmoke.fullText.slice(0, 500));
+    }
     const ctx = await buildInterviewContext({
       userMessage: userMsg,
       ragLimit: 3,
@@ -78,7 +112,7 @@ const REQUIRED_PROMPTS = [
     let ragHint = '';
     if (ctx.hits.length === 0) {
       ragHint = knowledge.useJavaRag()
-        ? '（Java RAG 无结果：确认服务已起、ES 有索引、DashScope 可查写 query）'
+        ? '（Java /interview-message/chat 无返回：确认服务已起、SSE 正常、ES 可检索）'
         : files.length > 0
           ? '（本地关键词未命中；可换 query 或检查 KNOWLEDGE_ROOT）'
           : '';

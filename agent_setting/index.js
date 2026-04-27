@@ -230,6 +230,8 @@ const interviewConversationSchema = new mongoose.Schema({
   weaknesses: { type: String, default: '' },
   /** 多维度评分报告缓存：LLM 生成的 overallScore、dimensions、suggestions 等 */
   interviewReport: { type: mongoose.Schema.Types.Mixed, default: null },
+  /** 会话级候选人资料（如简历/PDF/Word 提取正文）；不受滑动窗口影响，供 Java system 持续参考 */
+  candidateProfileContext: { type: String, default: '' },
   createdAt: { type: Date, default: Date.now },
   updatedAt: { type: Date, default: Date.now },
 });
@@ -245,12 +247,25 @@ const interviewTurnSchema = new mongoose.Schema({
   userId: { type: String, required: true },
   role: { type: String, enum: ['user', 'assistant'], required: true },
   content: { type: String, required: true },
+  /** 当前这句消息所处的面试阶段；供 Java 面试链路做真实阶段续聊与转场判断 */
+  interviewPhase: { type: String, default: '' },
   /** 流式推理/思考过程（仅部分推理模型会在 SSE 中返回；非推理模型通常为空） */
   thinking: { type: String },
   createdAt: { type: Date, default: Date.now },
 });
 interviewTurnSchema.index({ conversationId: 1, createdAt: 1 });
 const InterviewTurn = mongoose.model('InterviewTurn', interviewTurnSchema);
+const JAVA_INTERVIEW_HISTORY_ROUNDS = 6;
+
+function mapInterviewTurnsForJava(turns, maxRounds = JAVA_INTERVIEW_HISTORY_ROUNDS) {
+  const list = Array.isArray(turns) ? turns : [];
+  const maxTurns = Math.max(1, maxRounds) * 2;
+  return list.slice(-maxTurns).map((t) => ({
+    role: t.role,
+    content: t.content,
+    interviewPhase: typeof t.interviewPhase === 'string' && t.interviewPhase.trim() ? t.interviewPhase.trim() : undefined,
+  }));
+}
 
 /** 个性化提升 · 岗位练习：仅完整完成 10 题并生成总评后落库 */
 const learnPracticeSessionSchema = new mongoose.Schema({
@@ -1348,7 +1363,7 @@ app.post('/api/coins/daily-login', async (req, res) => {
 // ==================== 结束虚拟货币系统 API ====================
 
 // ==================== AI / 知识库 / 提示词（对齐 AI_Interviewer 时可走 Java） ====================
-// RAG：lib/knowledge.js（配置 AI_INTERVIEWER_BASE_URL → Java rag-search，否则本地 knowledges）。
+// RAG：lib/knowledge.js（配置 AI_INTERVIEWER_BASE_URL → Java /interview-message/chat，否则本地 knowledges）。
 // 面试流：INTERVIEW_USE_JAVA=true 且已配基址时 → Java /interview-message/chat；否则 Node llm + prompts。
 const knowledge = require('./lib/knowledge');
 const promptLoader = require('./lib/prompts');
@@ -1519,7 +1534,13 @@ async function resolveInterviewLanguage(uid, body) {
  */
 async function handleInterviewChatStream(res, body, opts) {
   const sseWrite = (obj) => {
+    if (res.writableEnded || res.destroyed) return false;
     res.write(`data: ${JSON.stringify(obj)}\n\n`);
+    return true;
+  };
+  const sseEnd = () => {
+    if (res.writableEnded || res.destroyed) return;
+    res.end();
   };
 
   try {
@@ -1535,6 +1556,7 @@ async function handleInterviewChatStream(res, body, opts) {
       interviewCompleted,
       interviewPhase: bodyInterviewPhase,
       ragIntent: bodyRagIntent,
+      candidateProfileContext: bodyCandidateProfileContext,
     } = body || {};
 
     const msg = String(userMessage || '').trim();
@@ -1542,10 +1564,20 @@ async function handleInterviewChatStream(res, body, opts) {
     const aiId = String(bodyAiId || promptName || 'interview-coach').trim();
     const roleIdMeta = String(bodyRoleId || 'java_backend').trim();
     const convIdEarly = bodyConvId ? String(bodyConvId).trim() : '';
+    const completedFlag = interviewCompleted === true || interviewCompleted === 'true';
+    const phaseTrim =
+      bodyInterviewPhase != null && String(bodyInterviewPhase).trim() !== ''
+        ? String(bodyInterviewPhase).trim()
+        : undefined;
+    const candidateProfileContext =
+      bodyCandidateProfileContext != null && String(bodyCandidateProfileContext).trim() !== ''
+        ? String(bodyCandidateProfileContext).trim()
+        : '';
 
     if (aiInterviewerClient.useJavaInterview()) {
       let conversationId = null;
       let history = [];
+      let persistedCandidateProfileContext = candidateProfileContext;
       if (uid) {
         if (convIdEarly && mongoose.Types.ObjectId.isValid(convIdEarly)) {
           const conv = await InterviewConversation.findOne({ _id: convIdEarly, userId: uid });
@@ -1554,17 +1586,20 @@ async function handleInterviewChatStream(res, body, opts) {
             res.write(
               `data: ${JSON.stringify({ type: 'error', message: 'Conversation not found or access denied' })}\n\n`,
             );
-            return res.end();
+            return sseEnd();
           }
           conversationId = conv._id;
+          persistedCandidateProfileContext =
+            candidateProfileContext || String(conv.candidateProfileContext || '').trim();
           const turns = await InterviewTurn.find({ conversationId }).sort({ createdAt: 1 }).lean();
-          history = turns.map((t) => ({ role: t.role, content: t.content }));
+          history = mapInterviewTurnsForJava(turns);
         } else {
           const conv = await InterviewConversation.create({
             userId: uid,
             aiId: 'interview-coach-java',
             roleId: roleIdMeta,
             title: '模拟面试（Java）',
+            ...(candidateProfileContext ? { candidateProfileContext } : {}),
           });
           conversationId = conv._id;
         }
@@ -1575,24 +1610,43 @@ async function handleInterviewChatStream(res, body, opts) {
         history,
         conversationId: conversationId ? String(conversationId) : null,
         userTranscript: opts?.userTranscript,
+        currentInterviewPhase: phaseTrim,
+        candidateProfileContext: persistedCandidateProfileContext,
       });
       if (uid && conversationId) {
+        const completedByJava =
+          fullText.interviewStatus === 'ended' || interviewJavaBridge.isJavaTerminalPhase(fullText.interviewPhase);
         await InterviewTurn.insertMany([
-          { conversationId, userId: uid, role: 'user', content: msg },
-          { conversationId, userId: uid, role: 'assistant', content: fullText || '' },
+          {
+            conversationId,
+            userId: uid,
+            role: 'user',
+            content: msg,
+            ...(phaseTrim ? { interviewPhase: phaseTrim } : {}),
+          },
+          {
+            conversationId,
+            userId: uid,
+            role: 'assistant',
+            content: fullText.fullText || '',
+            ...(fullText.interviewPhase ? { interviewPhase: fullText.interviewPhase } : {}),
+          },
         ]);
-        await InterviewConversation.updateOne({ _id: conversationId }, { $set: { updatedAt: new Date() } });
+        const convUpdate = { updatedAt: new Date() };
+        if (candidateProfileContext) {
+          convUpdate.candidateProfileContext = candidateProfileContext;
+        }
+        if (completedFlag || completedByJava) {
+          convUpdate.completed = true;
+          convUpdate.completedAt = new Date();
+        }
+        await InterviewConversation.updateOne({ _id: conversationId }, { $set: convUpdate });
       }
       return;
     }
 
     const feedbackMode = await resolveInterviewFeedbackMode(uid, body);
     const interviewLanguage = await resolveInterviewLanguage(uid, body);
-    const completedFlag = interviewCompleted === true || interviewCompleted === 'true';
-    const phaseTrim =
-      bodyInterviewPhase != null && String(bodyInterviewPhase).trim() !== ''
-        ? String(bodyInterviewPhase).trim()
-        : undefined;
     const ragIntentTrim =
       bodyRagIntent != null && String(bodyRagIntent).trim() !== ''
         ? String(bodyRagIntent).trim()
@@ -1650,7 +1704,7 @@ async function handleInterviewChatStream(res, body, opts) {
         ...(strippedGuest.answerRelevance ? { answerRelevance: strippedGuest.answerRelevance } : {}),
         ...(opts?.userTranscript ? { userTranscript: opts.userTranscript } : {}),
       });
-      return res.end();
+      return sseEnd();
     }
 
     let conversationId = null;
@@ -1662,7 +1716,7 @@ async function handleInterviewChatStream(res, body, opts) {
       if (!conv) {
         res.status(404);
         sseWrite({ type: 'error', message: 'Conversation not found or access denied' });
-        return res.end();
+        return sseEnd();
       }
       conversationId = conv._id;
       const turns = await InterviewTurn.find({ conversationId }).sort({ createdAt: 1 }).lean();
@@ -1712,11 +1766,15 @@ async function handleInterviewChatStream(res, body, opts) {
       userId: uid,
       role: 'assistant',
       content: full,
+      ...(stripped.phase ? { interviewPhase: stripped.phase } : {}),
     };
     if (fullThinking.trim()) {
       assistantDoc.thinking = fullThinking;
     }
-    await InterviewTurn.insertMany([{ conversationId, userId: uid, role: 'user', content: msg }, assistantDoc]);
+    await InterviewTurn.insertMany([
+      { conversationId, userId: uid, role: 'user', content: msg, ...(phaseTrim ? { interviewPhase: phaseTrim } : {}) },
+      assistantDoc,
+    ]);
     const convUpdate = { updatedAt: new Date() };
     if (completedFlag) {
       convUpdate.completed = true;
@@ -1739,8 +1797,12 @@ async function handleInterviewChatStream(res, body, opts) {
       ...(stripped.answerRelevance ? { answerRelevance: stripped.answerRelevance } : {}),
       ...(opts?.userTranscript ? { userTranscript: opts.userTranscript } : {}),
     });
-    return res.end();
+    return sseEnd();
   } catch (err) {
+    if (res.writableEnded || res.destroyed) {
+      console.error('[handleInterviewChatStream.afterEnd]', err);
+      return;
+    }
     const status =
       err.code === 'NO_API_KEY' || err.code === 'NO_MODEL'
         ? 400
@@ -1758,7 +1820,7 @@ async function handleInterviewChatStream(res, body, opts) {
       message: err.message,
       code: err.code || undefined,
     });
-    return res.end();
+    return sseEnd();
   }
 }
 
@@ -1786,6 +1848,7 @@ app.post('/api/ai/chat', async (req, res) => {
       interviewCompleted,
       interviewPhase: bodyInterviewPhase,
       ragIntent: bodyRagIntentChat,
+      candidateProfileContext: bodyCandidateProfileContext,
     } = body;
 
     const msg = String(userMessage || '').trim();
@@ -1799,6 +1862,10 @@ app.post('/api/ai/chat', async (req, res) => {
       bodyInterviewPhase != null && String(bodyInterviewPhase).trim() !== ''
         ? String(bodyInterviewPhase).trim()
         : undefined;
+    const candidateProfileContext =
+      bodyCandidateProfileContext != null && String(bodyCandidateProfileContext).trim() !== ''
+        ? String(bodyCandidateProfileContext).trim()
+        : '';
     const ragIntentTrim =
       bodyRagIntentChat != null && String(bodyRagIntentChat).trim() !== ''
         ? String(bodyRagIntentChat).trim()
@@ -1850,13 +1917,18 @@ app.post('/api/ai/chat', async (req, res) => {
       }
       conversationId = conv._id;
       const turns = await InterviewTurn.find({ conversationId }).sort({ createdAt: 1 }).lean();
-      history = turns.map((t) => ({ role: t.role, content: t.content }));
+      history = turns.map((t) => ({
+        role: t.role,
+        content: t.content,
+        interviewPhase: typeof t.interviewPhase === 'string' && t.interviewPhase.trim() ? t.interviewPhase.trim() : undefined,
+      }));
     } else {
       const conv = await InterviewConversation.create({
         userId: uid,
         aiId,
         roleId: roleIdMeta,
         title: '模拟面试',
+        ...(candidateProfileContext ? { candidateProfileContext } : {}),
       });
       conversationId = conv._id;
     }
@@ -1883,10 +1955,19 @@ app.post('/api/ai/chat', async (req, res) => {
     const replyStored = metaStrip.text;
 
     await InterviewTurn.insertMany([
-      { conversationId, userId: uid, role: 'user', content: msg },
-      { conversationId, userId: uid, role: 'assistant', content: replyStored },
+      { conversationId, userId: uid, role: 'user', content: msg, ...(phaseTrim ? { interviewPhase: phaseTrim } : {}) },
+      {
+        conversationId,
+        userId: uid,
+        role: 'assistant',
+        content: replyStored,
+        ...(metaStrip.phase ? { interviewPhase: metaStrip.phase } : {}),
+      },
     ]);
     const convUpdate = { updatedAt: new Date() };
+    if (candidateProfileContext) {
+      convUpdate.candidateProfileContext = candidateProfileContext;
+    }
     if (completedFlag) {
       convUpdate.completed = true;
       convUpdate.completedAt = new Date();
@@ -1958,6 +2039,8 @@ async function handleInterviewVoiceStream(req, res) {
       interviewPhase: b.interviewPhase != null ? String(b.interviewPhase).trim() : undefined,
       ragIntent: b.ragIntent != null ? String(b.ragIntent).trim() : undefined,
       interviewLanguage: b.interviewLanguage != null ? String(b.interviewLanguage).trim() : undefined,
+      candidateProfileContext:
+        b.candidateProfileContext != null ? String(b.candidateProfileContext).trim() : undefined,
     };
     return handleInterviewChatStream(res, body, { userTranscript: text });
   } catch (err) {
@@ -2117,6 +2200,7 @@ app.get('/api/interviews/conversations/:id/messages', async (req, res) => {
       conversationId: String(conv._id),
       aiId: conv.aiId,
       roleId: conv.roleId,
+      ...(conv.candidateProfileContext ? { candidateProfileContext: String(conv.candidateProfileContext) } : {}),
       messages: turns.map((t) => ({
         id: String(t._id),
         role: t.role,

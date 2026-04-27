@@ -1,5 +1,6 @@
 /**
- * 知识库检索：默认在设置 `AI_INTERVIEWER_BASE_URL` 时走 **AI_Interviewer（Java + ES 混合检索）**；
+ * 知识库检索：默认在设置 `AI_INTERVIEWER_BASE_URL` 时走
+ * **AI_Interviewer /knowledge-document/rag-search**；
  * 设置 `RAG_USE_LOCAL_FILES=true` 或未配置基址时走本地 `knowledges/` 关键词扫描。
  */
 const fs = require('fs').promises;
@@ -98,7 +99,7 @@ function invalidateCache() {
 
 /**
  * @param {string} query
- * @param {{ limit?: number, snippetChars?: number, pathPrefix?: string, pathIncludeAny?: string[] }} opts
+ * @param {{ limit?: number, snippetChars?: number, pathPrefix?: string, pathIncludeAny?: string[], roleId?: string }} opts
  */
 async function searchKnowledgeJava(query, opts = {}) {
   const limit = Math.min(50, Math.max(1, opts.limit ?? 15));
@@ -118,6 +119,7 @@ async function searchKnowledgeJava(query, opts = {}) {
     limit,
     improveQuery,
     timeoutMs: parseInt(process.env.RAG_JAVA_TIMEOUT_MS || '120000', 10),
+    roleId: opts.roleId,
   });
   const hits = javaRag.documentsToHits(docs, snippetChars).slice(0, limit);
   return {
@@ -219,7 +221,8 @@ async function searchKnowledgeLocal(query, opts = {}) {
 
 /**
  * 统一入口：Java ES RAG 或本地文件（见文件头说明）。
- * Java 模式下忽略 `pathPrefix` / `pathIncludeAny`（由 ES 相关性决定）。
+ * Java 模式下忽略 `pathPrefix` / `pathIncludeAny`，当前仅透传 `roleId`
+ * 供上层保留岗位上下文。
  */
 async function searchKnowledge(query, opts = {}) {
   if (javaRag.useJavaRag()) {

@@ -80,10 +80,34 @@ type InterviewTabMeta = {
   roleId: RoleId;
 };
 
-type TabSnapshot = { messages: ChatMessage[]; engine: EngineState };
+type TabSnapshot = { messages: ChatMessage[]; engine: EngineState; candidateProfileContext?: string };
 
 function mkId() {
   return `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+}
+
+function normalizeCandidateProfileContext(text: string, fileName: string, lang: 'zh' | 'en'): string {
+  const body = String(text || '').trim();
+  if (!body) return '';
+  const header =
+    lang === 'en'
+      ? `[Candidate profile document: ${fileName}] Keep this as persistent candidate context for the whole interview.`
+      : `【候选人资料文件：${fileName}】请将以下内容作为整场面试持续参考的候选人资料`;
+  const merged = `${header}\n\n${body}`;
+  return merged.length > 12000 ? merged.slice(0, 12000) : merged;
+}
+
+function buildUploadedProfileUserMessage(fileName: string, lang: 'zh' | 'en'): string {
+  return lang === 'en'
+    ? `I have uploaded ${fileName}. Please use the candidate profile from the system context and continue the interview.`
+    : `我已上传《${fileName}》，请结合系统消息中的候选人资料继续面试。`;
+}
+
+function isTerminalInterviewPhase(phase?: string): boolean {
+  const normalized = String(phase || '')
+    .replace(/^Phase:\s*/i, '')
+    .trim();
+  return normalized === '面试总结';
 }
 
 /** 标签文案：岗位名；同场多标签同岗位时加「（1）」「（2）」区分 */
@@ -232,6 +256,7 @@ export default function InterviewScreen() {
   activeKeyRef.current = activeKey;
   const tabSnapshotsRef = useRef<Record<string, TabSnapshot>>({});
   const messagesRef = useRef<ChatMessage[]>([]);
+  const candidateProfileContextRef = useRef('');
   const engineRef = useRef<EngineState>(createInitialEngineState(roleId));
   const interviewInitRef = useRef(false);
 
@@ -413,6 +438,9 @@ export default function InterviewScreen() {
     tabSnapshotsRef.current[k] = {
       messages: messagesRef.current,
       engine: engineRef.current,
+      ...(candidateProfileContextRef.current.trim()
+        ? { candidateProfileContext: candidateProfileContextRef.current.trim() }
+        : {}),
     };
   }, []);
 
@@ -434,9 +462,10 @@ export default function InterviewScreen() {
     ];
     setEngine(state);
     setMessages(msgs);
+    candidateProfileContextRef.current = '';
     setHint(null);
     setInitializing(false);
-    return { messages: msgs, engine: state };
+    return { messages: msgs, engine: state, candidateProfileContext: '' };
   }, []);
 
   /** 仅保留一个标签并重新开始（加载失败等） */
@@ -481,6 +510,7 @@ export default function InterviewScreen() {
       if (!snap || !meta) return;
       setMessages(snap.messages);
       setEngine(snap.engine);
+      candidateProfileContextRef.current = String(snap.candidateProfileContext || '').trim();
       conversationIdRef.current = meta.conversationId;
       setActiveKey(key);
       activeKeyRef.current = key;
@@ -510,6 +540,7 @@ export default function InterviewScreen() {
         if (snap) {
           setMessages(snap.messages);
           setEngine(snap.engine);
+          candidateProfileContextRef.current = String(snap.candidateProfileContext || '').trim();
         }
         conversationIdRef.current = fallback.conversationId;
         setActiveKey(fallback.key);
@@ -562,6 +593,7 @@ export default function InterviewScreen() {
               createdAt: string;
             }[];
             roleId?: string;
+            candidateProfileContext?: string;
           };
           if (cancelled) return;
           const rid = (data.roleId as RoleId) || roleId;
@@ -581,8 +613,13 @@ export default function InterviewScreen() {
           setMessages(msgs);
           setEngine(eng);
           engineRef.current = eng;
+          candidateProfileContextRef.current = String(data.candidateProfileContext || '').trim();
           setHint(null);
-          tabSnapshotsRef.current[key] = { messages: msgs, engine: eng };
+          tabSnapshotsRef.current[key] = {
+            messages: msgs,
+            engine: eng,
+            ...(candidateProfileContextRef.current ? { candidateProfileContext: candidateProfileContextRef.current } : {}),
+          };
         } catch {
           if (!cancelled) {
             setHint('无法加载该会话，已开启新对话');
@@ -653,6 +690,7 @@ export default function InterviewScreen() {
             feedbackMode,
             interviewLanguage,
             mainRoundLimit: nextState.mainRoundLimit,
+            candidateProfileContext: candidateProfileContextRef.current,
           },
           {
             onDelta: (chunk) => {
@@ -686,8 +724,11 @@ export default function InterviewScreen() {
             prev.map((m) => (m.id === assistantId ? { ...m, content: result.text } : m)),
           );
         }
-        // 是否结案仅由本地引擎与 interviewCompleted 请求标志决定；勿信模型行末 JSON 的 status，避免五段未跑完就出现「本场报告」。
-        if (!readOnlyHistoryView && nextState.stage !== 'closing_done') {
+        const endedByBackend = result.interviewStatus === 'ended' || isTerminalInterviewPhase(result.interviewPhase);
+        if (endedByBackend) {
+          setEngine((prev) => (prev.stage === 'closing_done' ? prev : { ...prev, stage: 'closing_done' }));
+        }
+        if (!readOnlyHistoryView && !endedByBackend && nextState.stage !== 'closing_done') {
           const ar = result.answerRelevance;
           if (ar === 'off_topic') {
             offTopicAnswerCountRef.current += 1;
@@ -699,9 +740,16 @@ export default function InterviewScreen() {
             offTopicAnswerCountRef.current = 0;
           }
         }
-      } catch {
+      } catch (e: unknown) {
+        const msg = e instanceof Error ? e.message : String(e);
+        setHint(`服务端流式失败，已回退本地题目：${msg}`);
+        console.error('[interview.nextTurn.stream]', e);
         setMessages((prev) =>
-          prev.map((m) => (m.id === assistantId ? { ...m, content: assistantText } : m)),
+          prev.map((m) => {
+            if (m.id !== assistantId) return m;
+            if (String(m.content || '').trim()) return m;
+            return { ...m, content: assistantText };
+          }),
         );
       } finally {
         resetStreamBubbleFade();
@@ -772,7 +820,7 @@ export default function InterviewScreen() {
     [isSending, messages, nextTurn, scrollToEnd]
   );
 
-  /** PDF / Word：服务端提取正文后作为用户消息发起一轮对话 */
+  /** PDF / Word：正文只进入系统候选人资料；用户侧仅保留上传动作与附件展示 */
   const uploadResumeOrSelfIntroDoc = useCallback(async () => {
     if (readOnlyHistoryView || engine.stage === 'closing_done' || isSending || initializing) return;
     const apiBase = getApiBaseUrl();
@@ -836,14 +884,11 @@ export default function InterviewScreen() {
       setHint(null);
       const prefs = await getInterviewPrefs();
       const lang = prefs.interviewLanguage === 'en' ? 'en' : 'zh';
-      const header =
-        lang === 'en'
-          ? `[Candidate uploaded file: ${fileName}] Below is text extracted on the server. Use it in the self-introduction phase; if they also speak, combine both.\n\n`
-          : `【候选人上传文件：${fileName}】下列为服务端从 PDF/Word 提取的正文。自我介绍环节可据此提问或追问；若候选人另有口述，请一并综合理解。\n\n`;
+      candidateProfileContextRef.current = normalizeCandidateProfileContext(text, fileName, lang);
       const userMsg: ChatMessage = {
         id: mkId(),
         role: 'user',
-        content: `${header}${text}`,
+        content: buildUploadedProfileUserMessage(fileName, lang),
         createdAt: Date.now(),
         attachment: {
           kind: 'document',
@@ -947,6 +992,7 @@ export default function InterviewScreen() {
             interviewPhase: getInterviewPhaseForApi(nextStateForCompleted),
             feedbackMode,
             interviewLanguage,
+            candidateProfileContext: candidateProfileContextRef.current,
           },
           {
             onDelta: (chunk) => {
@@ -978,6 +1024,8 @@ export default function InterviewScreen() {
         }
 
         const transcript = streamResult.userTranscript?.trim() ?? '';
+        const endedByBackend =
+          streamResult.interviewStatus === 'ended' || isTerminalInterviewPhase(streamResult.interviewPhase);
         setMessages((prev) => {
           const mapped = prev.map((m) =>
             m.id === userMsgId
@@ -992,26 +1040,34 @@ export default function InterviewScreen() {
             const withAssistant = mapped.map((m) =>
               m.id === assistantId ? { ...m, content: streamResult.text } : m,
             );
-            const { state: ns } = buildNextAssistantTurn({
-              state: engineRef.current,
-              chatHistory: withAssistant,
-              feedbackMode,
-              interviewLanguage,
-            });
+            const ns = endedByBackend
+              ? (engineRef.current.stage === 'closing_done'
+                  ? engineRef.current
+                  : { ...engineRef.current, stage: 'closing_done' })
+              : buildNextAssistantTurn({
+                  state: engineRef.current,
+                  chatHistory: withAssistant,
+                  feedbackMode,
+                  interviewLanguage,
+                }).state;
             setEngine(ns);
             return withAssistant;
           }
-          const { state: ns } = buildNextAssistantTurn({
-            state: engineRef.current,
-            chatHistory: mapped,
-            feedbackMode,
-            interviewLanguage,
-          });
+          const ns = endedByBackend
+            ? (engineRef.current.stage === 'closing_done'
+                ? engineRef.current
+                : { ...engineRef.current, stage: 'closing_done' })
+            : buildNextAssistantTurn({
+                state: engineRef.current,
+                chatHistory: mapped,
+                feedbackMode,
+                interviewLanguage,
+              }).state;
           setEngine(ns);
           return mapped;
         });
 
-        if (!readOnlyHistoryView && nextStateForCompleted.stage !== 'closing_done') {
+        if (!readOnlyHistoryView && !endedByBackend && nextStateForCompleted.stage !== 'closing_done') {
           const ar = streamResult.answerRelevance;
           if (ar === 'off_topic') {
             offTopicAnswerCountRef.current += 1;

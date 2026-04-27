@@ -67,6 +67,9 @@ export type InterviewAssistantParams = {
   /** 与个人中心「面试轮次」一致；无后端时用于本地 OpenAI 兜底 system 文案 */
   mainRoundLimit?: number;
 
+  /** 会话级候选人资料（如简历/自我介绍提取正文）；每轮都传给后端，避免被滑动窗口裁掉 */
+  candidateProfileContext?: string;
+
 };
 
 
@@ -153,6 +156,12 @@ function buildChatRequestBody(params: InterviewAssistantParams): Record<string, 
   if (params.ragIntent === 'question' || params.ragIntent === 'follow_up' || params.ragIntent === 'evaluate') {
 
     body.ragIntent = params.ragIntent;
+
+  }
+
+  if (params.candidateProfileContext && String(params.candidateProfileContext).trim()) {
+
+    body.candidateProfileContext = String(params.candidateProfileContext).trim();
 
   }
 
@@ -309,6 +318,12 @@ export type StreamInterviewHandlers = {
 
 };
 
+function shouldUseXhrInterviewStream(): boolean {
+  // Expo/RN 原生环境通常拿不到 fetch 的 ReadableStream，直接走 XHR 避免双发请求。
+  if (Platform.OS !== 'web') return true;
+  return typeof ReadableStream === 'undefined';
+}
+
 type SseEvt = {
 
   type?: string;
@@ -330,6 +345,22 @@ type SseEvt = {
   answerRelevance?: 'on_topic' | 'off_topic';
 
 };
+
+function normalizeSseBuffer(text: string): string {
+  return text.replace(/\r\n/g, '\n');
+}
+
+function parseSseEventBlock(block: string): SseEvt | null {
+  const lines = normalizeSseBuffer(block)
+    .split('\n')
+    .map((l) => l.trim());
+  const dataLines = lines
+    .filter((l) => l.startsWith('data:'))
+    .map((l) => l.slice(5).trim())
+    .filter(Boolean);
+  if (!dataLines.length) return null;
+  return JSON.parse(dataLines.join('\n')) as SseEvt;
+}
 
 function streamSseViaXhr(opts: {
   url: string;
@@ -372,20 +403,15 @@ function streamSseViaXhr(opts: {
 
     const pumpText = (text: string) => {
       if (!text) return;
-      buffer += text;
+      buffer = normalizeSseBuffer(buffer + text);
       let sep: number;
       while ((sep = buffer.indexOf('\n\n')) >= 0) {
         const block = buffer.slice(0, sep);
         buffer = buffer.slice(sep + 2);
-        const line = block
-          .split('\n')
-          .map((l) => l.trim())
-          .find((l) => l.startsWith('data:'));
-        if (!line) continue;
-        const jsonStr = line.slice(5).trim();
-        if (!jsonStr) continue;
         try {
-          dispatch(JSON.parse(jsonStr) as SseEvt);
+          const evt = parseSseEventBlock(block);
+          if (!evt) continue;
+          dispatch(evt);
         } catch (e) {
           if (e instanceof SyntaxError) continue;
           throw e;
@@ -435,20 +461,11 @@ function streamSseViaXhr(opts: {
         pumpText(next);
         // 尝试处理尾部残留（可能没有以 \n\n 结尾）
         if (buffer.trim()) {
-          const line = buffer
-            .trim()
-            .split('\n')
-            .map((l) => l.trim())
-            .find((l) => l.startsWith('data:'));
-          if (line) {
-            const jsonStr = line.slice(5).trim();
-            if (jsonStr) {
-              try {
-                dispatch(JSON.parse(jsonStr) as SseEvt);
-              } catch {
-                /* ignore */
-              }
-            }
+          try {
+            const evt = parseSseEventBlock(buffer.trim());
+            if (evt) dispatch(evt);
+          } catch {
+            /* ignore */
           }
         }
         if (xhr.status >= 400) {
@@ -485,7 +502,7 @@ function streamSseViaXhr(opts: {
 
 function parseInterviewSseBody(sseText: string, handlers: StreamInterviewHandlers): InterviewAssistantResult {
 
-  let buffer = sseText;
+  let buffer = normalizeSseBuffer(sseText);
 
   let full = '';
 
@@ -571,23 +588,10 @@ function parseInterviewSseBody(sseText: string, handlers: StreamInterviewHandler
 
     buffer = buffer.slice(sep + 2);
 
-    const line = block
-
-      .split('\n')
-
-      .map((l) => l.trim())
-
-      .find((l) => l.startsWith('data:'));
-
-    if (!line) continue;
-
-    const jsonStr = line.slice(5).trim();
-
-    if (!jsonStr) continue;
-
     try {
-
-      dispatch(JSON.parse(jsonStr) as SseEvt);
+      const evt = parseSseEventBlock(block);
+      if (!evt) continue;
+      dispatch(evt);
 
     } catch (e) {
 
@@ -600,39 +604,11 @@ function parseInterviewSseBody(sseText: string, handlers: StreamInterviewHandler
   }
 
   if (buffer.trim()) {
-
-    const line = buffer
-
-      .trim()
-
-      .split('\n')
-
-      .map((l) => l.trim())
-
-      .find((l) => l.startsWith('data:'));
-
-    if (line) {
-
-      const jsonStr = line.slice(5).trim();
-
-      try {
-
-        dispatch(JSON.parse(jsonStr) as SseEvt);
-
-      } catch (e) {
-
-        if (e instanceof SyntaxError) {
-
-          /* ignore */
-
-        } else {
-
-          throw e;
-
-        }
-
-      }
-
+    try {
+      const evt = parseSseEventBlock(buffer.trim());
+      if (evt) dispatch(evt);
+    } catch (e) {
+      if (!(e instanceof SyntaxError)) throw e;
     }
 
   }
@@ -670,6 +646,8 @@ export async function streamInterviewAssistantReply(
 
   const feedbackMode = params.feedbackMode ?? 'per_turn';
 
+  const jsonBody = buildChatRequestBody(params);
+
 
 
   if (!base) {
@@ -686,6 +664,15 @@ export async function streamInterviewAssistantReply(
 
   const url = `${base.replace(/\/$/, '')}/api/ai/chat/stream`;
 
+  if (shouldUseXhrInterviewStream()) {
+    return streamSseViaXhr({
+      url,
+      jsonBody,
+      handlers,
+      signal: params.signal,
+    });
+  }
+
   const res = await fetch(url, {
 
     method: 'POST',
@@ -698,7 +685,7 @@ export async function streamInterviewAssistantReply(
 
     },
 
-    body: JSON.stringify(buildChatRequestBody(params)),
+    body: JSON.stringify(jsonBody),
 
     signal: params.signal,
 
@@ -719,15 +706,10 @@ export async function streamInterviewAssistantReply(
   const reader = res.body?.getReader?.();
 
   if (!reader) {
-    // RN/Expo 部分环境 fetch 不支持 ReadableStream：改用 XHR 真流式读取
-    return streamSseViaXhr({
-      url,
-      jsonBody: buildChatRequestBody(params),
-      handlers,
-      signal: params.signal,
-    });
-
+    // 某些浏览器环境可能返回非流式 body；复用当前响应体，避免再次发起同一轮会话请求。
+    return parseInterviewSseBody(await res.text(), handlers);
   }
+
 
 
 
@@ -753,7 +735,7 @@ export async function streamInterviewAssistantReply(
 
     if (done) break;
 
-    buffer += decoder.decode(value, { stream: true });
+    buffer = normalizeSseBuffer(buffer + decoder.decode(value, { stream: true }));
 
     let sep;
 
@@ -763,25 +745,12 @@ export async function streamInterviewAssistantReply(
 
       buffer = buffer.slice(sep + 2);
 
-      const line = block
-
-        .split('\n')
-
-        .map((l) => l.trim())
-
-        .find((l) => l.startsWith('data:'));
-
-      if (!line) continue;
-
-      const jsonStr = line.slice(5).trim();
-
-      if (!jsonStr) continue;
-
       let evt: SseEvt;
 
       try {
-
-        evt = JSON.parse(jsonStr) as SseEvt;
+        const parsed = parseSseEventBlock(block);
+        if (!parsed) continue;
+        evt = parsed;
 
       } catch {
 
@@ -854,24 +823,9 @@ export async function streamInterviewAssistantReply(
   }
 
   if (buffer.trim()) {
-
-    const line = buffer
-
-      .trim()
-
-      .split('\n')
-
-      .map((l) => l.trim())
-
-      .find((l) => l.startsWith('data:'));
-
-    if (line) {
-
-      const jsonStr = line.slice(5).trim();
-
-      try {
-
-        const evt = JSON.parse(jsonStr) as SseEvt;
+    try {
+      const evt = parseSseEventBlock(buffer.trim());
+      if (evt) {
 
         if (evt.type === 'done') {
 
@@ -889,11 +843,10 @@ export async function streamInterviewAssistantReply(
 
         }
 
-      } catch {
-
-        /* ignore */
-
       }
+    } catch {
+
+      /* ignore */
 
     }
 
@@ -939,6 +892,8 @@ export type VoiceStreamInterviewParams = {
   signal?: AbortSignal;
 
   interviewLanguage?: InterviewLanguage;
+
+  candidateProfileContext?: string;
 
 };
 
@@ -1024,6 +979,12 @@ export async function streamInterviewVoiceReply(
 
   }
 
+  if (params.candidateProfileContext && String(params.candidateProfileContext).trim()) {
+
+    form.append('candidateProfileContext', String(params.candidateProfileContext).trim());
+
+  }
+
   const url = `${base.replace(/\/$/, '')}${INTERVIEW_VOICE_STREAM_PATH}`;
 
   const res = await fetch(url, {
@@ -1078,7 +1039,7 @@ export async function streamInterviewVoiceReply(
 
     if (done) break;
 
-    buffer += decoder.decode(value, { stream: true });
+    buffer = normalizeSseBuffer(buffer + decoder.decode(value, { stream: true }));
 
     let sep: number;
 
@@ -1088,25 +1049,12 @@ export async function streamInterviewVoiceReply(
 
       buffer = buffer.slice(sep + 2);
 
-      const line = block
-
-        .split('\n')
-
-        .map((l) => l.trim())
-
-        .find((l) => l.startsWith('data:'));
-
-      if (!line) continue;
-
-      const jsonStr = line.slice(5).trim();
-
-      if (!jsonStr) continue;
-
       let evt: SseEvt;
 
       try {
-
-        evt = JSON.parse(jsonStr) as SseEvt;
+        const parsed = parseSseEventBlock(block);
+        if (!parsed) continue;
+        evt = parsed;
 
       } catch {
 
@@ -1155,24 +1103,9 @@ export async function streamInterviewVoiceReply(
   }
 
   if (buffer.trim()) {
-
-    const line = buffer
-
-      .trim()
-
-      .split('\n')
-
-      .map((l) => l.trim())
-
-      .find((l) => l.startsWith('data:'));
-
-    if (line) {
-
-      const jsonStr = line.slice(5).trim();
-
-      try {
-
-        const evt = JSON.parse(jsonStr) as SseEvt;
+    try {
+      const evt = parseSseEventBlock(buffer.trim());
+      if (evt) {
 
         if (evt.type === 'done') {
 
@@ -1190,11 +1123,10 @@ export async function streamInterviewVoiceReply(
 
         }
 
-      } catch {
-
-        /* ignore */
-
       }
+    } catch {
+
+      /* ignore */
 
     }
 

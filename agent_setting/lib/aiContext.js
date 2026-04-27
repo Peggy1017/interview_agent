@@ -1,7 +1,8 @@
 /**
  * 组装「系统提示词 + 知识库片段」，便于在后端或调试工具里对接大模型。
  *
- * 片段由 lib/knowledge.js 提供：若配置 `AI_INTERVIEWER_BASE_URL` 则走 Java `rag-search`（ES 混合检索），
+ * 片段由 lib/knowledge.js 提供：若配置 `AI_INTERVIEWER_BASE_URL` 则走 Java
+ * `/interview-message/chat`（内部检索 + SSE 聚合后的兼容片段），
  * 否则为本地 knowledges 关键词检索。
  */
 const knowledge = require('./knowledge');
@@ -519,7 +520,7 @@ async function buildInterviewContext(opts = {}) {
 
   const searchQuery = buildRagRetrievalQuery(userMessage, ragIntent);
   if (searchQuery) {
-    const result = await knowledge.searchKnowledge(searchQuery, { limit: ragLimit, pathPrefix });
+    const result = await knowledge.searchKnowledge(searchQuery, { limit: ragLimit, pathPrefix, roleId });
     hits = result.hits || [];
     ragBlock = formatRagBlockFromHits(hits, interviewLanguage);
   }
@@ -549,7 +550,7 @@ async function buildInterviewContextWithHistory(opts = {}) {
   let ragBlock = '';
   const searchQuery = buildRagRetrievalQuery(userMessage, ragIntent);
   if (searchQuery) {
-    const result = await knowledge.searchKnowledge(searchQuery, { limit: ragLimit, pathPrefix });
+    const result = await knowledge.searchKnowledge(searchQuery, { limit: ragLimit, pathPrefix, roleId });
     hits = result.hits || [];
     ragBlock = formatRagBlockFromHits(hits, interviewLanguage);
   }
